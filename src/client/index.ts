@@ -76,7 +76,9 @@ window.__ModuleLoader__.load({
 `;
 
     /* ---------- 面板主体 ---------- */
-    function WorkbenchPanel(_props) {
+    function WorkbenchPanel(props) {
+      const _props = props
+      const sidechatSessionId = props?.scope?.sessionId ?? props?.sessionId ?? ''
       const [plugins, setPlugins] = useState([])
       const [selected, setSelected] = useState(null)   // {name, files}
       const [openFile, setOpenFile] = useState(null)   // rel path
@@ -115,6 +117,11 @@ window.__ModuleLoader__.load({
       const [composeRes, setComposeRes] = useState(null)
       const [mergeName, setMergeName] = useState('')
       const [mergeResult, setMergeResult] = useState(null)
+      /* ---- P5：侧边对话（借鉴 better-sidebar sidechat） ---- */
+      const [view3, setView3] = useState(false)   // sidechat sub-view toggle
+      const [sidechatRows, setSidechatRows] = useState([])
+      // sidechatSessionId comes from props (scope.sessionId or sessionId)
+      const [sidechatBusy, setSidechatBusy] = useState(false)
 
       const refresh = useCallback(async () => {
         try {
@@ -159,7 +166,43 @@ window.__ModuleLoader__.load({
         setBusy(true)
         try { const r = await api('/skills/finalize-v2', { method: 'POST', body: JSON.stringify({ name: mergeName || undefined }) }); setMergeResult(r); flash('经验合并完成' + (r.provider ? '（provider: ' + r.provider + '）' : '')) } catch (e) { flash(String(e?.message ?? e), 'err') }
         finally { setBusy(false) }
+    
+      /* ---- 侧边对话逻辑 ---- */
+      const sessionsFace = ctx.get('sessions')
+      const sidechatListSnapshot = (sessionsFace && sessionsFace.list ? sessionsFace.list.getSnapshot() : { byId: {} }) ?? { byId: {} }
+      const sidechatChildren = (() => {
+        const sid = sidechatSessionId
+        if (!sid) return []
+        const projected = sidechatListSnapshot.projectionsBySession?.[sid]?.values?.sideConversations
+        const ids = projected ?? Object.values(sidechatListSnapshot.byId).filter(r => r.origin === 'side' && r.parentId === sid).map(r => r.id)
+        const seen = new Set()
+        const rows = []
+        for (const id of ids) { if (seen.has(id)) continue; seen.add(id); const row = sidechatListSnapshot.byId[id]; if (row) rows.push(row) }
+        return rows
+      })()
+
+      const doForkSidechat = async () => {
+        if (!sidechatSessionId) return flash('当前无会话上下文，无法新建侧边对话', 'err')
+        if (!sessionsFace?.fork) return flash('sessions.fork 不可用', 'err')
+        setSidechatBusy(true)
+        try {
+          const childId = await sessionsFace.fork({ sessionId: sidechatSessionId })
+          const right = ctx.get('sidebarRight')
+          const mounted = right?.mounted?.getSnapshot?.()
+          const host = mounted !== undefined && mounted !== '' ? mounted : sidechatSessionId
+          right?.openResourceIn?.(host, 'dsh-resource://sidechat/session/' + encodeURIComponent(childId))
+          flash('已新建侧边对话: ' + childId)
+        } catch (e) { flash(String(e?.message ?? e), 'err') }
+        finally { setSidechatBusy(false) }
       }
+
+      const doOpenSidechat = (childId) => {
+        const right = ctx.get('sidebarRight')
+        const mounted = right?.mounted?.getSnapshot?.()
+        const host = mounted !== undefined && mounted !== '' ? mounted : sidechatSessionId
+        right?.openResourceIn?.(host, 'dsh-resource://sidechat/session/' + encodeURIComponent(childId))
+      }
+  }
       const openSkill = async (name) => {
         try { const r = await api('/skills/' + encodeURIComponent(name)); setSkillSel(name); setSkillPreview(r.preview ?? '') }
         catch (e) { flash(String(e?.message ?? e), 'err') }
@@ -489,13 +532,35 @@ window.__ModuleLoader__.load({
           h('button', { onClick: () => setView('roll') }, '🕘 版本回滚'),
           h('button', { onClick: () => setView('market') }, '🌐 远程市场'),
           h('button', { onClick: () => setView('compose') }, '🔗 组合编排'),
+          h('button', { onClick: () => { setView3(true); setView(''); } }, '💬 侧边对话'),
         ),
         view ? h('div', { className: 'pdw row', style: { marginTop: 6 } },
           h('button', { onClick: () => setView2('skills') }, '📚 技能库'),
           h('button', { onClick: () => setView2('sugg') }, '💡 改进建议'),
           h('button', { onClick: () => setView2('merge') }, '📝 经验合并'),
           h('button', { onClick: () => setView2('') }, '收起'),
+        ) :
+        /* ---- P5 副面板：侧边对话 ---- */
+        view3 ? h('div', null,
+          h('div', { className: 'pdw row', style: { marginTop: 10 } },
+            h('span', { style: { fontWeight: 600, fontSize: 12, flex: 1 } }, '💬 侧边对话（fork 当前会话，独立子对话）'),
+            h('button', { disabled: sidechatBusy, onClick: doForkSidechat }, '新建侧边对话'),
+          ),
+          sidechatSessionId ? h('div', { className: 'pdw row', style: { marginTop: 6 } },
+            h('span', { style: { fontSize: 10, color: 'var(--theme-text-tertiary,#777)' } }, '当前会话: ' + sidechatSessionId),
+          ) : h('div', { className: 'pdw item', style: { marginTop: 6 } }, h('span', { className: 'pdw nm' }, '（无会话上下文——在会话内打开本面板时可用）')),
+          h('div', { className: 'pdw list', style: { maxHeight: 240, overflow: 'auto', marginTop: 6 } },
+            sidechatChildren.length ? sidechatChildren.map((r) => h('div', { key: r.id, className: 'pdw item' },
+              h('span', { className: 'pdw nm' }, r.displayTitle || r.id),
+              h('span', { style: { fontSize: 10, color: 'var(--theme-text-tertiary,#777)' } }, r.running ? '● 运行中' : '○ 已停'),
+              h('button', { disabled: sidechatBusy, onClick: () => doOpenSidechat(r.id) }, '打开'),
+            )) : h('div', { className: 'pdw item' }, h('span', { className: 'pdw nm' }, '（无侧边对话，点「新建侧边对话」fork 当前会话）')),
+          ),
+          h('div', { className: 'pdw row', style: { marginTop: 6 } },
+            h('button', { onClick: () => setView3(false) }, '← 返回'),
+          ),
         ) : null,
+ null,
       )
     }
 
