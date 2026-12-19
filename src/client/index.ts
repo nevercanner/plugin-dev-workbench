@@ -76,7 +76,8 @@ window.__ModuleLoader__.load({
 `;
 
     /* ---------- 面板主体 ---------- */
-    function WorkbenchPanel(_props) {
+    function WorkbenchPanel(props) {
+      const ctx = props.ctx
       const [plugins, setPlugins] = useState([])
       const [selected, setSelected] = useState(null)   // {name, files}
       const [openFile, setOpenFile] = useState(null)   // rel path
@@ -169,7 +170,8 @@ window.__ModuleLoader__.load({
         const resp = await fetch('/plugin-dev/api/sidechat/fork', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) })
         const data = await resp.json().catch(() => ({}))
         if (!resp.ok || !data.ok) {
-          setSidechatMsg((data.error || '开启失败') + '')
+          const errMsg = typeof data.error === 'string' ? data.error : (data.error?.message || '开启失败')
+          setSidechatMsg(errMsg)
           setSidechatChildren((cs) => [...cs, { id: 'error:' + Date.now(), title: '错误', content: data.error || '未知错误' }])
           return
         }
@@ -180,6 +182,10 @@ window.__ModuleLoader__.load({
       }
 
       const doOpenSidechat = (childId) => {
+        const right = ctx.get('sidebarRight')
+        if (right?.openResourceIn) {
+          right.openResourceIn('', 'dsh-resource://sidechat/session/' + encodeURIComponent(childId))
+        }
         setSidechatOpen(true)
         setSidechatChildren((cs) => cs.map((c) => c.id === childId ? { ...c, content: c.content || '打开成功。可在主面板输入消息继续对话。' } : c))
       }
