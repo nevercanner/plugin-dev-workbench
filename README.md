@@ -1,3 +1,6 @@
+> **当前状态：功能冻结于 v0.8.0-p8，P9 仅做验证闭环。**
+> 不再新增功能模块，只接受 bug 修复与验证补点。
+
 # plugin-dev-workbench —— 插件开发工作台
 
 挂在 DSH 右侧边栏的「插件开发」tab（与 better-sidebar 内置 tab 并列）。在同一个会话里跑通 **模板生成 → 文件编辑 → 白名单命令 → 热加载 → 版本快照 → 日志面板** 闭环，目标插件不需要重启 DSH 就能迭代。
@@ -220,6 +223,26 @@ node --check lib/index.js && node --check lib/client.js
 - ciCdLoop：test→build→inject，任一步失败即 return { ok: false, steps }（已实现）
 - startHealWatch：HEAL_MAX 上限，超限 recordEvent('reload_failed', tags: 'heal-exhausted')
 - 单测：ciCdLoop fail-stop、startHealWatch 返回 disposer
+
+
+## P9 验证闭环（v0.8.1-p9-verify）
+
+### A 类：当前环境已验证
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| 工作流 demo.yaml 4 步状态 | ✅ A | a11y 树读出 4 步全 "ok"（create/reload/exec/assert_log） |
+| 版本回滚 | ✅ A | 点回滚→确认对话框→确定→"已回滚到快照 2026-12-19T08-22-57-983Z"+回滚前快照+事件[rollback] |
+
+### B 类：环境受限验证清单（冻结）
+
+| 项 | 受限原因 | 代码完成度 | 解锁后验证步骤 |
+|---|---|---|---|
+| 依赖图边渲染 | 截图管线 MODEL_DOES_NOT_SUPPORT_IMAGES（模型 xing4.1-preview 不声明 image input）；a11y 对 SVG 内部结构不可见 | depGraphSvg() 单测通过（1712B SVG 含边+箭头+marker）；lib/index.js 已构建 | 换支持 image input 的模型后 getScreenshot → 截图取证 |
+| 真实子 Agent provider | PTC 会话顶层调用 list_agents/send_message/agent_teams_status 返回 unknown tool（工具被折叠进 run_code 绑定，inherited 视图不含） | setSkillSummaryProvider(fn) 接口就位；mock provider 标注 [mock-provider]；单测验证替换契约 | 非 PTC 受限会话中顶层调用 list_agents 确认子 Agent 服务可用后 setSkillSummaryProvider(realFn) |
+| 远程市场真实 URL | 市场索引拉取未成功（"○ 拉取中或为空"）；无真实 remote URL 配置 | marketInstallPlan(name) API 就位；/market/remote/install 路由注册 | 配置真实 market index URL 后点「刷新」→ 看到条目 → 点「安装」验证 checksum 校验 |
+| 日志过滤效果 | a11y 树对 CSS 隐藏元素仍可见（display:none 元素仍在 DOM 中被 a11y 枚举） | logFilter/logLevel state + filter 逻辑在 client L100/L343；UI 控件渲染+接受输入 | 换截图或 DOM 检查（getComputedStyle display）验证过滤后条目 display:none |
+| 市场安装前确认 | client UI 未接 marketInstallPlan 预确认流程（直接调 /market/remote/install） | marketInstallPlan(name) host API 就位；返回 checksum/version/deps/composePlan | client UI 增加安装前调 marketInstallPlan → 展示确认对话框 → 用户确认后才 install |
 
 ## 验收状态
 
