@@ -539,7 +539,7 @@ window.__ModuleLoader__.load({
             mergeResult.tags ? Object.entries(mergeResult.tags).map(([k, v]) => h('div', { key: k, className: 'pdw item' }, h('span', { style: { fontSize: 11 } }, k + ': ' + v + ' 条')) ) : null,
           ) : null,
         ) : null,
-        sidechatChildren.length > 0 ? h('div', { className: 'pdw sidechat-panel' },
+        (sidechatChildren.length > 0 || sidechatMsg) ? h('div', { className: 'pdw sidechat-panel' },
           h('div', { className: 'pdw row' },
             h('span', { style: { fontWeight: 600, fontSize: 12, flex: 1 } }, '💬 侧边对话（sub-conversation）'),
             h('button', { onClick: () => setSidechatChildren([]) }, '关闭')
