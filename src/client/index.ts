@@ -178,6 +178,27 @@ window.__ModuleLoader__.load({
       }
       const doCancelInstall = () => { setMarketPlan(null); setMarketConfirmName('') }
 
+      const doForkSidechat = async () => {
+        if (!sessionId) return flash('当前无会话上下文，无法新建侧边对话', 'err')
+        setBusy(true)
+        try {
+          const r = await api('/sidechat/fork', { method: 'POST', body: JSON.stringify({ sessionId }) })
+          setSidechatChildren((cs) => [{ id: r.id, title: r.title || '侧边对话', content: '新会话已创建，可在列表点「打开」查看。' }, ...cs])
+          setSidechatMsg(null)
+          flash('已新建侧边对话: ' + r.id)
+        } catch (e) { flash(String(e?.message ?? e), 'err') }
+        finally { setBusy(false) }
+      }
+      const doRunCompose = async () => {
+        setBusy(true)
+        try { const roots = composeRoots.split(',').map((s) => s.trim()).filter(Boolean); const r = await api('/compose/runtime', { method: 'POST', body: JSON.stringify({ roots }) }); setComposeRes(r); flash(r.ok ? '编排完成' : '编排失败') } catch (e) { flash(String(e?.message ?? e), 'err') }
+        finally { setBusy(false) }
+      }
+      const doFinalizeMerge = async () => {
+        setBusy(true)
+        try { const r = await api('/skills/finalize-v2', { method: 'POST', body: JSON.stringify({ name: mergeName || undefined }) }); setMergeResult(r); flash('经验合并完成' + (r.provider ? '（provider: ' + r.provider + '）' : '')) } catch (e) { flash(String(e?.message ?? e), 'err') }
+        finally { setBusy(false) }
+      }
       const doOpenSidechat = (childId) => {
         const right = ctx.get('sidebarRight')
         if (right?.openResourceIn) {

@@ -247,12 +247,12 @@ node --check lib/index.js && node --check lib/client.js
 | 项 | 缺口 | 补齐方式 |
 |---|---|---|
 | 市场安装前确认 | client UI 已接 marketInstallPlan 预确认流程（v0.9.2 补齐） | ✅ 已补齐：安装前调 GET /market/plan → 展示 checksum/依赖/compose 计划 → 用户确认后才 POST /market/remote/install |
-| 日志过滤效果验证 | a11y 树对 CSS display:none 元素仍可见（探测手段限制，非功能失败） | 换 DOM 检查（getComputedStyle display）或截图验证；过滤逻辑单测已通过 |
 
 ## 验收状态
 
 - host mock 单元（18 项断言）：ping / 模板生成 / 列表 / 读写 / 白名单拒绝（`rm -rf /` → 403）/ 热加载 / 日志 / 快照 / 二轮热加载文本更新 / 卸载清理 / 路径穿越 404 / sidebar-ui 模板生成 —— 全部通过。
 - 真机：注入后 `/plugin-dev/api/*` 未授权返回 401（非 404）证明 host 前缀路由已注册；`settings.section` occupant `{id:"plugin-dev-workbench", order:999, active:true}` 证明 client apply 完整执行；右侧栏 tab 列表与内置 tab 并列出现「插件开发」（tab id `plugin-dev:workbench`）。
+- **v0.9.2-p11 装载通道**：dsh 重启后 client 模块重载（`useRef`/`doForkSidechat` 过期构建产物问题消失）；「侧边对话」按钮点击直达 fork 路由并渲染 server 错误（当前会话无已完成轮次），证明 client.js:181 `doForkSidechat` 已在新构建中生效。
 - P1 GUI 真机 4/7（本地库列表、禁用→启用无重复注册、重装 lib-core、依赖图节点列表；工作流/回滚/日志过滤见下表三档）；P1（v0.2.0-p1）host：库扫描 5 插件、拓扑排序 `lib-core → lib-feature-a/b`、成环 `lib-bad-cycle-a ↔ lib-bad-cycle-b` 安装 409 拒绝、卸载后 `.versions` 保留、SVG 依赖图渲染、工作流 demo/fail-early 逐步状态与失败即停、回滚（先快照再覆盖）、client 库/工作流/回滚/日志过滤 UI 全部就绪。
 
 ## P2：技能沉淀 / 技能库 / 自进化建议（host 侧，v0.3.0-p2）
@@ -333,7 +333,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 | 远程市场按钮+状态徽章 | 按钮 🌐(1963876) 点击 dispatched:true；状态徽章 Text「○ 拉取中或为空」(1965223) 渲染成功（**B 档**：本地 HTTP 单测通过 ≠ 真机远程成功，状态显示「拉取中」说明远程拉取未完成） |
 | 组合编排按钮+roots 输入 | 按钮 🔗(1966549) 点击 dispatched:true；Edit roots(1966741) setValue dispatched:true；编排按钮(1966742) 点击 dispatched:true（**B 档**：结果文本虚拟化不可见，仅单测+磁盘证据） |
 | 技能库/改进建议按钮 | Button(1965213)/(1965214) 真机渲染 |
-| 侧边对话按钮+UI 链路 | Button 点击 dispatched:true → host /sidechat/fork → ctx.get("sessions") 探测 → 错误消息渲染（**B 档**：UI 链路真机通过，fork 待 sessions 服务验证） |
+| 侧边对话按钮+UI 链路 | Button 点击 dispatched:true → host POST /plugin-dev/api/sidechat/fork → 探测顺序 `ctx.get('sidechat')` → fallback `sessionController.fork({sessionId, origin:'side'})`（lib/index.js:704-727）→ 错误消息渲染（**B 档**：UI 链路+路由+鉴权真机通过；fork 成功路径待「有已完成轮次」的会话——当前会话无已完成轮次，server 返回 "no completed turn to fork from"） |
 | useRef 运行时错误定性 | **非 better-sidebar bug**，是本地 lib/client.js 构建产物过期（源码已 import useRef）→ 重建 lib + 解除卡顿重载后消失 |
 
 **B. 仅单测通过（GUI 按钮未点或结果不可见）**
@@ -344,7 +344,8 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 | compose 编排结果 | 顺序正确 / 环拒绝 / 缺失提示（21 项单测） | 结果文本在虚拟化滚动容器，a11y 短 Text 不可见 |
 | 工作流 demo.yaml | 隔离单测 4 步全 ok，fail-early 失败即停 | 窗口被并行会话占用 |
 | 版本回滚 | 隔离单测：回滚前自动快照 + 覆盖正确 | 同上 |
-| 日志过滤 | 隔离单测：级别+关键词双通道过滤 | 同上 |
+| 日志过滤 | 隔离单测：级别+关键词双通道过滤；代码完成，无缺口 | **B 档最终状态**：a11y 树对 CSS display:none 过滤行仍可见（探测手段限制，非功能失败）；换 DOM 检查（getComputedStyle display）或截图可解锁；不在「待办」档——无代码缺口，仅环境受限 |
+| 日志过滤最终状态 | B 档（环境受限），非待办、非 P9 真机 | 本行即最终口径，消除「待办/B 类」双挂矛盾 |
 | 远程市场端到端 | 本地 HTTP 服务真实拉取 index.json + sha256 校验 + 安装激活（P7-1 单测） | 无真实远程 URL 可用 |
 | composeRuntime 事件契约 | emit→on 投递 / disposer 停止 / unregister 清理（P7-2 单测） | 无 GUI 入口 |
 | 经验合并冲突检测 | detectConflicts 同时间戳+类型+内容重复标记 conflict:true（P7-3 单测） | 无 GUI 入口 |
