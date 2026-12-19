@@ -192,7 +192,38 @@ POST /plugin-dev/api/suggestions/ignore   {id} 忽略
 
 事件收集 ok + 类型回显 / 事件 JSONL 落盘 / 文件轮转（600 条 2KB 事件触发，保留最近约 300 行，≤1MB）/ 显式清空事件 / SKILL.md 生成落盘 / frontmatter 四字段可解析（name / description / tags / created）/ 正文四节（问题 → 方案 → 代码片段 → 适用场景）/ mock provider 摘要渲染（不伪造真实模型）/ 技能库列表 + 正文预览 / 建议生成（failure-pattern + rollback-frequent，pending）/ 建议采纳（显式调用，模板先快照 `.versions\templates\minimal\<stamp>\`）/ 建议忽略标记 / 采纳忽略后不再 pending / 显式清空技能库。
 
-### 验收状态（v0.3.0-p2）—— 三档定格
+### P3 远程插件市场（远程未验，本地闭环） + compose 编排 + 经验落盘合并
+
+**市场 manifest 格式**（`market.json`，与 package.json 同目录，checksum = sha256(package.json 规范化 JSON)）：
+
+```json
+{ "name": "mk-tiny", "version": "1.0.0", "dependencies": {}, "entry": "lib/index.js", "checksum": "<sha256 hex 64>" }
+```
+
+**市场目录**：本地文件市场 `D:\dsh-plugins\market\<name>\`（目录扫描，source: local-file-market）。远程 URL 通道 `fetchMarketIndex(remoteUrl)` 接口已留——当前环境未验证网络，远程安装显式抛 502「网络未验」，不静默失败。
+
+**安装闭环**：校验 checksum（412 拒绝）→ 依赖拓扑检查（成环/缺失 409 拒绝）→ 复制到本地库 → installLibrary 一键安装（热加载激活）。卸载走本地库卸载（保留 .versions 快照），与本地库行为一致。
+
+**compose 编排（加载期）**：manifest 增加 `compose: [{after: B, action: start|reload|exec, args?}]`——B 必须先于本插件加载；循环/缺失拒绝。不做跨插件运行时事件总线（更大工程，接口已留）。
+
+**经验落盘（保守）**：手动「沉淀经验」保留；新增 `POST /skills/finalize` 显式触发会话结束落盘（仍走独立子 Agent 隔离，仍不自动改插件源码）。.skills 去重（ts+type）+ 二次合并补 `updated` 字段，frontmatter 合法。
+
+```bash
+GET  /plugin-dev/api/market              市场索引（本地文件市场 + 远程接口）
+GET  /plugin-dev/api/market/<name>      市场条目详情
+POST /plugin-dev/api/market/install     {name} 安装（checksum 校验 + 拓扑拒绝）
+POST /plugin-dev/api/compose/plan       {roots} compose 编排计划（order/cycle/missing）
+POST /plugin-dev/api/skills/finalize   {name, description?, tags?} 显式触发经验落盘
+```
+
+### P3 隔离单测（16 项全过，`npm test`）
+
+```bash
+npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
+```
+
+市场：marketList 扫描 / installMarket 安装激活（checksum 校验通过）/ checksum 不匹配 412 拒绝 / composePlan 拓扑+compose 顺序（mk-tiny 先于 mk-after）/ composePlan 循环拒绝（compose 边成环返回环路径）/ composePlan 缺失提示 / dedupeEvents 去重 / mergeSkillDoc 新建+二次合并不破坏 frontmatter / finalizeSkillSession 显式触发+provider 契约 / setSkillSummaryProvider 替换契约（真实摘要入正文）。P2 回归 6 项同跑全绿。
+### 验收状态（v0.4.0-p3）—— 三档定格
 
 **A. 真机通过（GUI 点击见证）**
 
@@ -202,9 +233,15 @@ POST /plugin-dev/api/suggestions/ignore   {id} 忽略
 | 重装 lib-core | 21:54:08 真机点击：4 文件落盘 + 版本快照 + 转译 + 热加载成功 + library_installed 事件（空目录 bug 修复后 roundtrip 通） |
 | 禁用→启用无重复注册 | tab 单次并列，无 already registered |
 | client UI 三入口渲染 | 📚 技能库（空态正常）/ 💡 改进建议（暂无建议）/ 「引用技能」按钮 |
-| 依赖图节点列表 | Kahn 分层节点 lib-core / lib-feature-a / lib-feature-b / lib-bad-cycle-a/b 真机可见（**边渲染仅单测**：SVG 1712B 含 <svg> 与 marker，GUI 侧未验证有向边像素级渲染） |
+| 依赖图节点列表 | Kahn 分层节点 lib-core / lib-feature-a / lib-feature-b / lib-bad-cycle-a/b 真机可见（**边渲染仅单测**：SVG 含 <svg> 与 marker，GUI 侧未验证有向边像素级渲染） |
+| 市场安装 | 单测闭环：mk-tiny checksum 校验通过 → 安装激活；坏 checksum 412 拒绝（**真机未点**，窗口被独立任务占用） |
 
 **B. 仅单测通过（GUI 按钮未点）**
+
+| 项 | 单测证据 | 未点原因 |
+|---|---|---|
+| 市场安装闭环 | checksum 412 拒绝 + 拓扑 409 拒绝 + 安装激活（16 项单测） | 窗口被用户独立任务占用 |
+| compose 编排 | 顺序正确 / 环拒绝 / 缺失提示（16 项单测） | 同上（host 逻辑无 GUI 入口待接） |
 
 | 项 | 单测证据 | 未点原因 |
 |---|---|---|
@@ -214,13 +251,17 @@ POST /plugin-dev/api/suggestions/ignore   {id} 忽略
 
 **C. 未验 / mock**
 
+- 远程市场 URL：网络未验（接口已留，远程安装显式 502，不静默失败）。
+- 子 Agent 通道：本会话无子 Agent 工具（list_agents/send_message 均不可用），真实摘要 provider 保持 [mock-provider] 标注，setSkillSummaryProvider(realFn) 接口就位——通道可用时一行替换，不绕开隔离直调模型。
+
 - 真实子 Agent provider：无子 Agent 通道，保持 [mock-provider] 标注，setSkillSummaryProvider(realFn) 接口就位（不直调模型）。
 - 无 remote 未 push（本地 tag 即可，不阻塞）。
 
-**未竟项（补点清单——独占窗口后按序点，不阻塞 v0.3.0-p2）**
+**未竟项（补点清单——独占窗口后按序点，不阻塞 v0.4.0-p3）**
 
 client 代码与 host API 均已在 v0.3.0-p2 产物（lib/client.js 26143B 含工作流/回滚/日志过滤视图；lib/index.js 44013B 含 workflowExec/rollbackTo/versionsOf）——是「按钮没点」，不是「代码没写」。补点步骤：
 1. 开右侧栏 → 点「插件开发」tab → 主面板点「⚙️ 工作流」
 2. 选 demo.yaml → 点运行 → 读 4 步状态（create/reload/exec/assert_log 均 ok）
 3. 点「🕘 版本回滚」→ 选 lib-core → 读快照时间线 → 点回滚 → 确认回滚前自动再打一条快照
 4. 回主面板 → 日志过滤行：级别选 error + 关键词「热加载」各过滤一次
+5. （P3）市场子视图：mk-tiny 安装 → 状态 ●已装；compose 计划查看（依赖图边渲染真机证据）

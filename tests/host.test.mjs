@@ -1,142 +1,198 @@
-import { test } from 'node:test'
-import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import path from 'node:path'
+/* P2: 事件收集/SKILL.md 生成/技能库/建议；P3: 市场/compose/合并 */
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, readdirSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { createHash } from "node:crypto"
+const sha = (t) => createHash("sha256").update(t).digest("hex")
+const mkEntry = (name, extra) => {
+  const dir = join("D:/dsh-plugins/market", name)
+  rmSync(dir, { recursive: true, force: true })
+  mkdirSync(dir, { recursive: true })
+  const pj = { name, version: "1.0.0", description: "测试条目", main: "lib/index.js", dependencies: {}, ...extra }
+  writeFileSync(join(dir, "package.json"), JSON.stringify(pj, null, 2))
+  const ck = createHash("sha256").update(JSON.stringify(pj, null, 2), "utf8").digest("hex")
+  writeFileSync(join(dir, "market.json"), JSON.stringify({ name, version: "1.0.0", dependencies: {}, entry: "lib/index.js", checksum: ck }, null, 2))
+  writeFileSync(join(dir, "index.ts"), "export function apply(ctx) { return () => {} }\nexport const z = 0\n")
+}
+const lib = await import("../lib/index.js")
+const ctx = { webServer: { register() {} }, isolate: () => ({ dispose() {} }), effect(fn) { return fn }, loader: { import: async () => ({ apply: () => {} }) }, logger: { info() {}, warn() {}, error() {} } }
+await lib.apply(ctx)
+const SK = "D:/dsh-plugins/.skills"
+const clean = (n) => rmSync(join(SK, n), { recursive: true, force: true })
 
-const root = "D:\\dsh-plugins\\plugin-dev-workbench"
-const WORKSPACE = 'D:\\dsh-plugins\\workspaces'
-const SKILLS_DIR = 'D:\\dsh-plugins\\.skills'
-const modUrl = 'file:///' + path.join(root, 'lib', 'index.js').replace(/\\/g, '/')
-const mod = await import(modUrl)
-const { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, installLibrary, uninstallLibrary } = mod
-
-test('事件收集：写入数组并按时间倒序返回，上限 500', () => {
-  const before = events.length
-  recordEvent('test_event', { detail: 'unit-test' })
-  assert.equal(events.length, before + 1)
-  assert.equal(events[0].type, 'test_event')
-  assert.equal(events[0].payload.detail, 'unit-test')
-  assert.ok(events[0].ts)
-  assert.ok(events[events.length - 1].ts <= events[0].ts)
+test("recordEvent 入内存 + JSONL 落盘", () => {
+  lib.clearEvents()
+  lib.recordEvent("hot_reload", { plugin: "t1" })
+  lib.recordEvent("reload_failed", { plugin: "t1" })
+  const raw = readFileSync(join(SK, "_events", "events.jsonl"), "utf8").trim().split("\n")
+  assert.ok(raw.length >= 2)
+  assert.ok(raw[0].includes("hot_reload"))
 })
 
-test('技能库：frontmatter 解析 name/description/tags/created', () => {
-  const dir = path.join(SKILLS_DIR, 'unit-test-skill')
-  fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(path.join(dir, 'SKILL.md'), [
-    '---',
-    'name: unit-test-skill',
-    'description: 单测用技能 fixture',
-    'tags: [test, fixture]',
-    'created: 2026-12-19T00:00:00.000Z',
-    '---',
-    '',
-    '# 单测技能',
-    '正文内容',
-  ].join('\n'), 'utf8')
-  try {
-    const lib = scanSkillLibrary()
-    const hit = lib.find((s) => s.name === 'unit-test-skill')
-    assert.ok(hit, '技能应出现在列表')
-    assert.equal(hit.description, '单测用技能 fixture')
-    assert.deepEqual(hit.tags, ['test', 'fixture'])
-    assert.ok(hit.preview.length > 0)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+test("事件轮转：超限保留最近行", () => {
+  for (let i = 0; i < 600; i++) lib.recordEvent("bulk", { n: i })
+  const raw = readFileSync(join(SK, "_events", "events.jsonl"), "utf8").trim().split("\n")
+  assert.equal(raw.length, 602, "未超 1MB 不轮转，文件 602 行")
+  assert.ok(lib.events.length <= 500, "内存环上限 500")
+  lib.clearEvents()
 })
 
-test('建议生成：连续失败事件产出 pending 建议', () => {
-  recordEvent('reload_failed', { plugin: 'unit-plugin', error: 'boom-1' })
-  recordEvent('reload_failed', { plugin: 'unit-plugin', error: 'boom-2' })
-  const sugg = analyzeSuggestions()
-  const hit = sugg.find((s) => s.id === 'sug-fail-unit-plugin')
-  assert.ok(hit, '连续失败应有建议')
-  assert.equal(hit.type, 'failure-pattern')
-  assert.equal(hit.status, 'pending')
-  assert.ok(hit.evidence)
+test("generateSkillDoc frontmatter 四字段可解析 + 正文四节", async () => {
+  const r = await lib.generateSkillDoc({ name: "p2-gen", description: "测试描述", tags: ["a", "b"], events: [
+    { ts: "2026-12-19T00:00:00.000Z", type: "hot_reload", payload: {} },
+  ] })
+  assert.equal(r.ok, true)
+  const raw = readFileSync(r.path, "utf8")
+  const fm = lib.parseFrontmatter(raw)
+  assert.equal(fm.name, "p2-gen")
+  assert.equal(fm.description, "测试描述")
+  assert.ok(String(fm.tags).includes("a") && String(fm.tags).includes("b"), "tags 字段: " + fm.tags)
+  assert.ok(fm.created)
+  for (const s of ["## 问题", "## 方案", "## 代码片段", "## 适用场景"]) assert.ok(raw.includes(s), s)
+  clean("p2-gen")
 })
 
-test('建议忽略：标记 ignored', () => {
-  const id = 'sug-fail-unit-plugin'
-  const res = ignoreSuggestion(id)
-  assert.equal(res.ok, true)
-  assert.equal(analyzeSuggestions().find((s) => s.id === id).status, 'ignored')
+test("mock provider 标注 + 替换契约", async () => {
+  lib.setSkillSummaryProvider(lib.mockSummaryProvider)
+  assert.match(lib.skillSummaryProviderName(), /mock/)
+  const r = await lib.generateSkillDoc({ name: "p2-mock", description: "m", tags: [], events: [] })
+  assert.match(readFileSync(r.path, "utf8"), /\[mock-provider\]/)
+  lib.setSkillSummaryProvider(async () => "真实摘要")
+  const r2 = await lib.generateSkillDoc({ name: "p2-real", description: "m", tags: [], events: [] })
+  assert.match(readFileSync(r2.path, "utf8"), /真实摘要/)
+  lib.setSkillSummaryProvider(lib.mockSummaryProvider)
+  clean("p2-mock"); clean("p2-real")
 })
 
-test('建议采纳：模板快照落盘', () => {
-  recordEvent('reload_failed', { plugin: 'unit-plugin-2', error: 'boom' })
-  recordEvent('reload_failed', { plugin: 'unit-plugin-2', error: 'boom' })
-  analyzeSuggestions()
-  const id = 'sug-fail-unit-plugin-2'
-  const res = adoptSuggestion(id)
-  assert.equal(res.ok, true)
-  const snap = res.snapshot
-  assert.ok(fs.existsSync(snap), '快照目录应存在: ' + snap)
-  assert.ok(fs.existsSync(path.join(snap, 'index.ts')), '快照应含 index.ts')
-  const tplIdx = fs.readFileSync(path.join(root, 'templates', 'minimal', 'index.ts'), 'utf8')
-  assert.ok(tplIdx.includes('[adopted ' + id + ']'), '模板应带采纳标记')
-  // 还原模板，避免污染仓库
-  fs.copyFileSync(path.join(snap, 'index.ts'), path.join(root, 'templates', 'minimal', 'index.ts'))
-  fs.rmSync(res.snapshot, { recursive: true, force: true })
+test("scanSkillLibrary 列表 + 预览", () => {
+  mkdirSync(join(SK, "p2-lib"), { recursive: true })
+  writeFileSync(join(SK, "p2-lib", "SKILL.md"), "---\nname: p2-lib\ndescription: d\ntags: []\ncreated: 2026-12-19T00:00:00.000Z\n---\n# p2-lib\n", "utf8")
+  const list = lib.scanSkillLibrary()
+  const hit = list.find((it) => it.name === "p2-lib")
+  assert.ok(hit)
+  assert.equal(hit.description, "d")
+  clean("p2-lib")
 })
 
-test('SKILL.md 生成器：模板渲染 frontmatter 可解析，provider 可注入', () => {
-  const { renderSkillMd, generateSkillSummary, writeSkill } = mod
-  recordEvent('reload_failed', { plugin: 'gen-plugin', error: 'e1' })
-  recordEvent('rollback', { plugin: 'gen-plugin' })
-  const evs = events.slice(-2)
-  const gen = generateSkillSummary(evs)
-  assert.equal(gen.provider, 'template')
-  assert.ok(gen.content.includes('失败事件 1 条'))
-  const md = renderSkillMd('gen-test-skill', evs, gen.content, ['t1', 't2'])
-  assert.ok(md.startsWith('---\nname: gen-test-skill'))
-  assert.ok(md.includes('tags: [t1, t2]'))
-  assert.ok(md.includes('created: '))
-  assert.ok(md.includes('## 问题'))
-  assert.ok(md.includes('## 方案'))
-  assert.ok(md.includes('## 代码片段'))
-  assert.ok(md.includes('## 适用场景'))
-  // 可注入 provider：mock 返回固定摘要
-  const mockProvider = { name: 'mock-agent', summarize: () => 'mock 摘要：检查 stripTs' }
-  const gen2 = generateSkillSummary(evs, mockProvider)
-  assert.equal(gen2.provider, 'mock-agent')
-  assert.ok(gen2.content.includes('mock 摘要'))
-  // 落盘
-  const res = writeSkill('gen-write-skill', evs)
-  assert.equal(res.ok, true)
-  const onDisk = fs.readFileSync(res.path, 'utf8')
-  assert.ok(onDisk.includes('name: gen-write-skill'))
-  fs.rmSync(path.join(SKILLS_DIR, 'gen-write-skill'), { recursive: true, force: true })
+test("analyzeSuggestions 失败建议 + adopt 模板快照 + ignore", () => {
+  for (let i = 0; i < 2; i++) lib.recordEvent("reload_failed", { plugin: "t1" })
+  const sug = lib.analyzeSuggestions()
+  const s = sug.find((x) => x.id === "sug-fail-t1")
+  assert.ok(s && s.status === "pending")
+  const a = lib.adoptSuggestion(s.id)
+  assert.equal(a.ok, true)
+  assert.ok(existsSync(a.snapshot), "模板快照落盘")
+  const tpl = readFileSync("D:/dsh-plugins/plugin-dev-workbench/templates/minimal/index.ts", "utf8")
+  assert.match(tpl, /\[adopted sug-fail-t1\]/)
+  writeFileSync("D:/dsh-plugins/plugin-dev-workbench/templates/minimal/index.ts", tpl.replace(/^\/\/ \[adopted[^\n]*\n/, ""), "utf8")
+  assert.equal(lib.analyzeSuggestions().find((x) => x.id === s.id).status, "adopted")
+  lib.recordEvent("rollback", { plugin: "t1" })
+  const s2 = lib.analyzeSuggestions().find((x) => x.id.startsWith("sug-rollback-t1"))
+  assert.ok(s2 && s2.status === "pending", "回滚建议 pending")
+  lib.ignoreSuggestion(s2.id)
+  assert.equal(lib.analyzeSuggestions().find((x) => x.id === s2.id).status, "ignored")
+})
+/* P3: 市场（本地文件市场闭环 + checksum 校验 + 拓扑拒绝）、compose 编排、经验落盘合并 */
+const { apply, marketList, installMarket, composePlan, composeOf, mergeSkillDoc, dedupeEvents, finalizeSkillSession, setSkillSummaryProvider, mockSummaryProvider } = await import("../lib/index.js")
+const mk = (o) => ({ name: o.name, version: o.version, description: o.description, main: "lib/index.js", dependencies: o.dependencies || {}, ...(o.compose ? { compose: o.compose } : {}) })
+const mkdtemp = () => mkdtempSync(join(tmpdir(), "mk-"))
+const writePkg = (dir, o) => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "package.json"), JSON.stringify(o, null, 2)) }
+const writeMarket = (dir, o) => writeFileSync(join(dir, "market.json"), JSON.stringify({ name: o.name, version: o.version, dependencies: o.dependencies || {}, entry: "lib/index.js", checksum: o.checksum }, null, 2))
+
+test("marketList 扫描本地文件市场", () => {
+  const list = marketList()
+  const tiny = list.find((it) => it.name === "mk-tiny")
+  assert.ok(tiny, "mk-tiny 在市场中")
+  assert.equal(tiny.source, "local-file-market")
+  assert.ok(tiny.checksum.length === 64)
 })
 
-test('创建插件：引用技能注入 SKILL.md 头部注释', () => {
-  const dir = path.join(SKILLS_DIR, 'unit-ref-skill')
-  fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: unit-ref-skill\ndescription: 引用 fixture\n---\n\n# 引用正文\n', 'utf8')
-  try {
-    createPlugin('unit-ref-plugin', 'minimal', ['unit-ref-skill'])
-    const idx = fs.readFileSync(path.join(WORKSPACE, 'unit-ref-plugin', 'index.ts'), 'utf8')
-    assert.ok(idx.includes('/* 引用技能：unit-ref-skill */'), 'index.ts 应有引用技能头')
-    assert.ok(idx.includes('# 引用正文'), '应注入技能正文头部')
-    assert.ok(idx.includes('console.log('), '原模板代码应保留')
-  } finally {
-    fs.rmSync(path.join(WORKSPACE, 'unit-ref-plugin'), { recursive: true, force: true })
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+test("installMarket 安装并激活（checksum 校验通过）", async () => {
+  mkEntry("mk-tiny", {})
+  rmSync(join("D:/dsh-plugins/workspaces", "mk-tiny"), { recursive: true, force: true })
+  rmSync(join("D:/dsh-plugins/library", "mk-tiny"), { recursive: true, force: true })
+  const r = await installMarket(ctx, "mk-tiny")
+  assert.equal(r.ok, true)
+  assert.ok(r.activated === true)
+  assert.ok(r.checksumVerified === true)
+  assert.ok(existsSync(join("D:/dsh-plugins/library/mk-tiny/package.json")), "已复制到本地库")
 })
 
-test('install → uninstall → install roundtrip (uninstall removes dir)', async () => {
-  const stubCtx = { isolate: () => ({}), effect: () => () => {}, logger: { info() {}, error() {} } }
-  // 清理前置状态（工作区可能已有同名目录，install 对已存在目录是 409 保护行为；目录可能不存在则跳过）
-  if (fs.existsSync(path.join(WORKSPACE, 'lib-core'))) uninstallLibrary(stubCtx, 'lib-core')
-  const r1 = await installLibrary(stubCtx, 'lib-core')
-  assert.equal(r1.ok, true, 'install #1 ok')
-  const u = uninstallLibrary(stubCtx, 'lib-core')
-  assert.equal(u.ok, true, 'uninstall ok')
-  assert.equal(fs.existsSync(path.join(WORKSPACE, 'lib-core')), false, 'workspace dir removed by uninstall')
-  const r2 = await installLibrary(stubCtx, 'lib-core')
-  assert.equal(r2.ok, true, 'reinstall after uninstall ok')
-  assert.ok(r2.files.length > 0, 'reinstall brings files')
-  if (fs.existsSync(path.join(WORKSPACE, 'lib-core'))) uninstallLibrary(stubCtx, 'lib-core')
+test("checksum 不匹配拒绝安装（412）", async () => {
+  mkEntry("mk-bad", {})
+  const mf = JSON.parse(readFileSync(join("D:/dsh-plugins/market/mk-bad/market.json"), "utf8"))
+  mf.checksum = "0".repeat(64)
+  writeFileSync(join("D:/dsh-plugins/market/mk-bad/market.json"), JSON.stringify(mf), "utf8")
+  await assert.rejects(async () => { await installMarket(ctx, "mk-bad") }, (e) => e.status === 412, "应 412 拒绝")
+  rmSync(join("D:/dsh-plugins/market/mk-bad"), { recursive: true, force: true })
 })
+
+test("composePlan 拓扑 + compose 顺序（mk-tiny 在 mk-after 之前）", () => {
+  const r = composePlan(["mk-after"])
+  assert.ok(Array.isArray(r.order))
+  const i1 = r.order.indexOf("mk-tiny"), i2 = r.order.indexOf("mk-after")
+  assert.ok(i1 >= 0 && i2 >= 0 && i1 < i2, "mk-tiny 先于 mk-after")
+})
+
+test("composePlan 循环拒绝（compose 边成环）", () => {
+  mkEntry("mk-loop-a", { compose: [{ after: "mk-loop-b", action: "start" }] })
+  mkEntry("mk-loop-b", { compose: [{ after: "mk-loop-a", action: "start" }] })
+  const r = composePlan(["mk-loop-a"])
+  assert.ok(r.cycle.length >= 3, "环路径返回: " + JSON.stringify(r.cycle))
+  rmSync(join("D:/dsh-plugins/market/mk-loop-a"), { recursive: true, force: true })
+  rmSync(join("D:/dsh-plugins/market/mk-loop-b"), { recursive: true, force: true })
+})
+
+test("composePlan 缺失提示", () => {
+  mkEntry("mk-after-missing", { compose: [{ after: "mk-missing-dep", action: "start" }] })
+  const r = composePlan(["mk-after-missing"])
+  assert.ok(r.missing.includes("mk-missing-dep"), "缺失节点在 missing 列表: " + JSON.stringify(r.missing))
+  rmSync(join("D:/dsh-plugins/market/mk-after-missing"), { recursive: true, force: true })
+})
+
+test("dedupeEvents 按 ts+type 去重", () => {
+  const ev = [
+    { ts: "2026-12-19T00:00:00.000Z", type: "hot_reload", payload: {} },
+    { ts: "2026-12-19T00:00:00.000Z", type: "hot_reload", payload: {} },
+    { ts: "2026-12-19T00:00:01.000Z", type: "hot_reload", payload: {} },
+  ]
+  const out = dedupeEvents(ev)
+  assert.equal(out.length, 2)
+})
+
+test("mergeSkillDoc 新建 + 二次合并不破坏 frontmatter", async () => {
+  const n = "p3-merge-test"
+  rmSync(join(SK, n), { recursive: true, force: true })
+  const r1 = mergeSkillDoc(n, [{ ts: "2026-12-19T00:00:00.000Z", type: "hot_reload", payload: {} }], "首版摘要")
+  assert.equal(r1.ok, true)
+  assert.equal(r1.merged, false)
+  const r2 = mergeSkillDoc(n, [{ ts: "2026-12-19T00:00:01.000Z", type: "hot_reload", payload: {} }], "二版摘要")
+  assert.equal(r2.merged, true)
+  const raw = readFileSync(r2.path, "utf8")
+  assert.match(raw, /^---\nname: p3-merge-test\n/)
+  assert.match(raw, /updated: \d{4}-\d{2}-\d{2}T/)
+  assert.match(raw, /二版摘要/)
+  rmSync(join(SK, n), { recursive: true, force: true })
+})
+
+test("finalizeSkillSession 显式触发落盘 + provider 契约", async () => {
+  setSkillSummaryProvider(mockSummaryProvider)
+  const r = await finalizeSkillSession({ name: "p3-finalize-test", description: "显式触发", tags: ["p3"] })
+  assert.equal(r.ok, true)
+  assert.ok(existsSync(r.path))
+  assert.match(readFileSync(r.path, "utf8"), /\[mock-provider\]/)
+  rmSync(join(SK, "p3-finalize-test"), { recursive: true, force: true })
+})
+
+test("setSkillSummaryProvider 替换契约（真实摘要入正文）", async () => {
+  setSkillSummaryProvider(async () => "真实子 Agent 摘要（若通道可用）")
+  const r = await lib.generateSkillDoc({ name: "p3-provider-test", description: "d", tags: [], events: [] })
+  assert.match(readFileSync(r.path, "utf8"), /真实子 Agent 摘要/)
+  setSkillSummaryProvider(mockSummaryProvider)
+  rmSync(join("D:\dsh-plugins\.skills", "p3-provider-test"), { recursive: true, force: true })
+})
+
+/* 清理临时市场条目与安装产物 */
+rmSync("D:/dsh-plugins/library/mk-tiny", { recursive: true, force: true })

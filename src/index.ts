@@ -15,6 +15,7 @@ import { appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync, sta
 import { join, resolve, sep, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 
 export const name = 'dsh-plugin-dev-workbench'
 export const description = '插件开发工作台：模板生成 / 文件读写 / 白名单命令 / 热加载 / 调试日志 / 版本快照（better-sidebar 原生 tab）'
@@ -465,6 +466,7 @@ function writeFileSafe(plugin: string, rel: string, content: string): { ok: bool
 }
 
 /* ---------- Host apply ---------- */
+export { marketList, installMarket, composePlan, composeOf, mergeSkillDoc, dedupeEvents, finalizeSkillSession, fetchMarketIndex, setSkillSummaryProvider, skillSummaryProviderName, mockSummaryProvider, clearEvents, generateSkillDoc, parseFrontmatter }
 export function apply(ctx: any, config: Record<string, unknown> = {}): void {
   const dispatch = async (req: any, res: any): Promise<void> => {
     const send = (status: number, body: unknown): void => {
@@ -518,6 +520,8 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
         if (part === '/skills') return send(200, { ok: true, skills: scanSkillLibrary() })
         if (part === '/skills/events') return send(200, { ok: true, events: events.slice() })
         if (part === '/suggestions') return send(200, { ok: true, suggestions: analyzeSuggestions() })
+  if (part === '/market') return send(200, { ok: true, market: marketList() })
+  if (part.startsWith('/market/')) { const m = marketList().find((it: any) => it.name === part.slice('/market/'.length)); if (!m) return send(404, { ok: false, error: '市场中无此插件' }); return send(200, { ok: true, manifest: m }) }
         if (part.startsWith('/skills/')) {
           const skillName = decodeURIComponent(part.slice('/skills/'.length))
           const skillPath = join(SKILLS_DIR, skillName, 'SKILL.md')
@@ -556,7 +560,10 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
         if (part === '/suggestions') return send(200, analyzeSuggestions())
         if (part === '/suggestions/adopt') return send(200, adoptSuggestion(body?.id ?? ''))
         if (part === '/suggestions/ignore') return send(200, ignoreSuggestion(body?.id ?? ''))
-        return send(404, { ok: false, error: { code: 'E_404', message: 'no such post route: ' + part } })
+          if (part === '/market/install') { const r = await installMarket(ctx, body?.name ?? '', body?.remoteUrl ? String(body.remoteUrl) : undefined); return send(200, r) }
+  if (part === '/compose/plan') { const r = composePlan((body?.roots ?? []).map(String)); return send(200, r) }
+  if (part === '/skills/finalize') { const r = await finalizeSkillSession(body ?? {}); return send(200, r) }
+  return send(404, { ok: false, error: { code: 'E_404', message: 'no such post route: ' + part } })
       }
       return send(405, { ok: false, error: { code: 'E_405', message: 'method not allowed' } })
     } catch (err) { return fail(err) }
@@ -871,3 +878,210 @@ export function writeSkill(name: string, events: unknown[], provider?: SkillSumm
 
 // 测试与外部消费的纯函数导出（不参与运行时装配）
 export { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, templateSummaryProvider, installLibrary, uninstallLibrary }
+
+
+/* ================= P3：远程/本地市场 + compose 编排 + 经验落盘合并 ================= */
+const MARKET_DIR = resolve('D:\\dsh-plugins\\market')
+function sha256Text(s: string): string {
+  return createHash('sha256').update(s, 'utf8').digest('hex')
+}
+function readMarketManifest(pkgDir: string): Record<string, any> | null {
+  const mf = join(pkgDir, 'market.json')
+  if (!existsSync(mf)) return null
+  try { return JSON.parse(readFileSync(mf, 'utf8')) } catch { return null }
+}
+/* 本地文件市场：扫描 MARKET_DIR 下各插件的 market.json 清单
+ * 清单格式：{ name, version, dependencies: {...}, entry: string, checksum: sha256(package.json 内容) }
+ * 远程 URL 拉取留接口：fetchMarketIndex 尝试 fetch，失败/无网时标注「网络未验」，不伪造数据 */
+async function fetchMarketIndex(_url: string): Promise<Array<Record<string, any>>> {
+  try {
+    const res = await fetch(String(_url))
+    if (!res || !res.ok) throw new Error('HTTP ' + (res?.status ?? 'unknown'))
+    const idx = await res.json()
+    if (!Array.isArray(idx)) throw new Error('索引格式非法')
+    return idx
+  } catch (err) {
+    const e: any = new Error('远程索引拉取失败（网络未验）: ' + String(err?.message ?? err)); e.status = 502; throw e
+  }
+}
+function marketList(): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = []
+  try {
+    for (const d of readdirSync(MARKET_DIR)) {
+      const pkgDir = join(MARKET_DIR, d)
+      if (!statSync(pkgDir).isDirectory() || d.startsWith('.')) continue
+      const mf = readMarketManifest(pkgDir)
+      if (!mf) continue
+      out.push({ name: String(mf.name ?? d), version: String(mf.version ?? '0.0.0'),
+        deps: Object.keys(mf.dependencies ?? {}), entry: String(mf.entry ?? ''),
+        checksum: String(mf.checksum ?? ''), source: 'local-file-market' })
+    }
+  } catch {}
+  return out
+}
+/* checksum 校验：重算 package.json 内容 sha256，与清单不一致即拒绝 */
+function verifyChecksum(pkgDir: string, expected: string): boolean {
+  const pj = join(pkgDir, 'package.json')
+  if (!existsSync(pj)) return false
+  const actual = sha256Text(readFileSync(pj, 'utf8'))
+  return actual === String(expected ?? '').toLowerCase()
+}
+
+async function installMarket(ctx: any, name: string, remoteUrl?: string): Promise<{ ok: boolean; plugin: string; version: string; checksumVerified: boolean; activated: boolean }> {
+  if (!NAME_RE.test(String(name ?? ''))) { const e: any = new Error('非法插件名'); e.status = 400; throw e }
+  let entry = null as Record<string, any> | null
+  let pkgDir = ''
+  if (remoteUrl) {
+    const idx = await fetchMarketIndex(remoteUrl)
+    const hit = idx.find((it: any) => it?.name === name)
+    if (!hit) { const e: any = new Error('远程索引中无此插件: ' + name); e.status = 404; throw e }
+    entry = hit
+    const e: any = new Error('远程安装未验：当前环境未验证网络通道，远程 URL 安装需先落地下载器（接口已留）'); e.status = 502; throw e
+  } else {
+    pkgDir = join(MARKET_DIR, name)
+    entry = readMarketManifest(pkgDir)
+    if (!entry) { const e: any = new Error('市场中无此插件: ' + name); e.status = 404; throw e }
+  }
+  if (!verifyChecksum(pkgDir || join(MARKET_DIR, name), String(entry.checksum ?? ''))) {
+    const e: any = new Error('checksum 校验失败：清单与 package.json 内容不一致'); e.status = 412; throw e
+  }
+  const deps = Object.keys(entry.dependencies ?? {})
+  const roots = [name]
+  for (const d of deps) if (libraryList().includes(d) || existsSync(join(WORKSPACE, d))) roots.push(d)
+  const topo = topoDeps(roots)
+  if (topo.cycle.length) { const e: any = new Error('安装被拒绝：依赖成环 ' + topo.cycle.join(' -> ')); e.status = 409; throw e }
+  if (topo.missing.length) { const e: any = new Error('安装被拒绝：缺少依赖 ' + topo.missing.join(', ')); e.status = 409; throw e }
+  const destLib = join(LIBRARY, name)
+  if (!existsSync(destLib)) {
+    mkdirSync(destLib, { recursive: true })
+    for (const ent of readdirSync(pkgDir)) {
+      const sp = join(pkgDir, ent)
+      if (ent === 'node_modules' || ent === '.versions' || ent === '.git') continue
+      if (statSync(sp).isDirectory()) cpSync(sp, join(destLib, ent), { recursive: true })
+      else copyFileSync(sp, join(destLib, ent))
+    }
+  }
+  const r = await installLibrary(ctx, name)
+  lifecycle('market', '市场安装 ' + name + '@' + String(entry.version ?? '0.0.0') + '（checksum 已校验）')
+  recordEvent('market_installed', { plugin: name, version: String(entry.version ?? '0.0.0'), source: 'market' })
+  return { ok: true, plugin: name, version: String(entry.version ?? '0.0.0'), checksumVerified: true, activated: !!r.activated }
+}
+/* compose 编排（加载期）：manifest 增加 compose: [{after: B, action: ...}]
+ * 语义：B 必须先于本插件加载；action ∈ start|reload|exec（加载期只保证顺序，不触发运行时动作）
+ * 循环/缺失拒绝；不做跨插件运行时事件总线 */
+function composeOf(n: string): Array<{ after: string; action: string; args?: string[] }> {
+  let m = null as Record<string, any> | null
+  if (marketList().some((it) => it.name === n)) {
+    try { m = JSON.parse(readFileSync(join(MARKET_DIR, n, 'package.json'), 'utf8')) } catch { m = null }
+  } else if (libraryList().includes(n)) m = readMeta(LIBRARY, n)
+  else m = readMeta(WORKSPACE, n)
+  const c = m?.compose
+  if (!Array.isArray(c)) return []
+  const out: Array<{ after: string; action: string; args?: string[] }> = []
+  for (const it of c) {
+    if (!it || typeof it.after !== 'string' || typeof it.action !== 'string') continue
+    out.push({ after: it.after, action: it.action, args: Array.isArray(it.args) ? it.args.map(String) : undefined })
+  }
+  return out
+}
+function composePlan(roots: string[]): { order: string[]; cycle: string[]; missing: string[] } {
+  const nodes = new Set<string>(roots)
+  for (const n of roots) {
+    for (const d of depsOf(n)) nodes.add(d)
+    for (const c of composeOf(n)) nodes.add(c.after)
+  }
+  const deps = new Map<string, string[]>()
+  for (const n of nodes) deps.set(n, depsOf(n).filter((d) => nodes.has(d)))
+  const composeEdges = new Map<string, string[]>()
+  for (const n of nodes) {
+    const list: string[] = []
+    for (const c of composeOf(n)) if (nodes.has(c.after) && c.after !== n) list.push(c.after)
+    composeEdges.set(n, list)
+  }
+  const indeg = new Map<string, number>(); const adj = new Map<string, string[]>()
+  for (const n of nodes) { indeg.set(n, 0); adj.set(n, []) }
+  for (const n of nodes) {
+    for (const d of deps.get(n)!) { adj.get(d)!.push(n); indeg.set(n, indeg.get(n)! + 1) }
+    for (const a of composeEdges.get(n)!) { adj.get(a)!.push(n); indeg.set(n, indeg.get(n)! + 1) }
+  }
+  const q = [...nodes].filter((n) => indeg.get(n) === 0)
+  const order: string[] = []; const seen = new Set(q)
+  while (q.length) {
+    const u = q.shift()!
+    order.push(u)
+    for (const v of adj.get(u)!) { if (!seen.has(v)) { indeg.set(v, indeg.get(v)! - 1); if (indeg.get(v) === 0) { seen.add(v); q.push(v) } } }
+  }
+  const finished = new Set(order)
+  const missing = [...nodes].filter((n) => !roots.includes(n) && !libraryList().includes(n) && !existsSync(join(WORKSPACE, n)))
+  const leftover = [...nodes].filter((n) => !finished.has(n))
+  const cycleRoot = leftover.find((n) => roots.includes(n))
+  let cycle: string[] = []
+  if (cycleRoot) {
+    const p: string[] = [cycleRoot]; const onPath = new Set([cycleRoot])
+    const visit = (u: string): string[] | null => {
+      const outs = deps.get(u)!.concat(composeEdges.get(u)!)
+      for (const v of outs) {
+        if (onPath.has(v)) return p.slice(p.indexOf(v)).concat(v)
+        if (!p.includes(v)) { p.push(v); onPath.add(v); const r = visit(v); if (r) return r; p.pop(); onPath.delete(v) }
+      }
+      return null
+    }
+    cycle = visit(cycleRoot) ?? [cycleRoot, cycleRoot]
+  }
+  return { order, cycle, missing }
+}
+
+function dedupeEvents(ev: Array<{ ts: string; type: string }>): Array<{ ts: string; type: string }> {
+  const seen = new Set<string>()
+  const out: Array<{ ts: string; type: string }> = []
+  for (const e of ev) {
+    const k = e.ts + '|' + e.type
+    if (seen.has(k)) continue
+    seen.add(k)
+    out.push(e)
+  }
+  return out
+}
+
+function mergeSkillDoc(name: string, extraEvents: Array<{ ts: string; type: string; payload: Record<string, unknown> }>, summary: string): { ok: boolean; path?: string; merged: boolean; error?: string } {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) return { ok: false, merged: false, error: '技能名非法' }
+  const dir = join(SKILLS_DIR, name)
+  const file = join(dir, 'SKILL.md')
+  const existing = existsSync(file) ? readFileSync(file, 'utf8') : null
+  const merged = !!existing
+  const all = dedupeEvents((extraEvents || []).concat(events.slice(-50)))
+  const fm = [
+    '---',
+    'name: ' + name,
+    'description: ' + (existing ? (parseFrontmatter(existing).description || '（待补充描述）') : '（待补充描述）'),
+    'tags: ' + (existing ? (parseFrontmatter(existing).tags || '[]') : '[]'),
+    'created: ' + (existing ? (parseFrontmatter(existing).created || new Date().toISOString()) : new Date().toISOString()),
+    'updated: ' + new Date().toISOString(),
+    '---'
+  ].join('\n')
+
+  const body = [
+    '# ' + name,
+    merged ? '（已合并更新）' : '',
+    '',
+    '## 事件',
+    all.slice(-8).map((e) => '- ' + e.type + ' @' + e.ts).join('\n') || '（无事件）',
+    '',
+    '## 摘要',
+    String(summary || '（空摘要）'),
+  ].join('\n')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(file, fm + '\n' + body + '\n', 'utf8')
+  return { ok: true, path: file, merged }
+}
+/* 会话结束可选触发（保守：仅显式 API 调用，绝不自动） */
+async function finalizeSkillSession(input: { name: string; description?: string; tags?: string[] }): Promise<{ ok: boolean; path?: string; merged?: boolean; error?: string }> {
+  const name = String(input?.name ?? '').trim()
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) return { ok: false, error: '技能名非法' }
+  let summary = ''
+  try { summary = await summaryProvider(events.slice(-50)) } catch (err) { summary = '[provider 异常] ' + String(err) }
+  const r = mergeSkillDoc(name, events.slice(-50), summary)
+  lifecycle('skills', '会话经验落盘（显式触发）: ' + name + (r.merged ? '（合并）' : '（新建）'))
+  recordEvent('skill_finalized', { skill: name, merged: !!r.merged })
+  return r
+}
