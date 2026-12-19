@@ -1,0 +1,6 @@
+# __PLUGIN_NAME__ bundle patch（sidebar-ui 模板）
+# 注意：本模板的 tab 注册在 client 半，且只用 registerTab 挂到 better-sidebar，
+# 不占用其内置 nativeKind（editor/terminal/git 等）。tab id 带包前缀。
+- insert:
+    - id: __PLUGIN_NAME__
+      name: '__PLUGIN_NAME__'

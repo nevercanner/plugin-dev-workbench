@@ -1,0 +1,377 @@
+/**
+ * plugin-dev-workbench — client 半（window.__ModuleLoader__.load 单文件产物）。
+ * 本文件是 src 源（TypeScript）。scripts/build.mjs 只做类型擦除（strip-only），
+ * 输出 lib/client.js —— 运行时形态与下方 ModuleLoader.load 骨架逐字一致。
+ *
+ * 作为 better-sidebar 的「原生 tab」运行：
+ *   - 不另起侧边栏体系，不接管/覆盖 better-sidebar 的 builtin tab kind。
+ *   - id 带包前缀：plugin-dev:workbench（TAB_ID）。
+ *   - 通过 ctx.get('betterSidebar') 运行时探测服务（不放进 inject ——
+ *     inject 是前置条件，服务解析失败会让 apply 永不执行）。
+ *   - 注册必包 ctx.effect；返回的 disposer 由 fiber dispose 自动调用 → HMR-safe。
+ *
+ * 数据面：只 fetch /plugin-dev/api/*（host 半 BFF），不直接读写文件、不自己 spawn。
+ * 运行时契约：本模块以 window.__ModuleLoader__.load 单文件注入（经典脚本加载，
+ * 顶层不可写 export——那是 CJS 语法错误）。factory 返回 { apply, inject } 向 loader
+ * 暴露注入声明，语义等价于 export const inject = ['slots']（apply 用 ctx.slots 必须声明）。
+
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-plugin-dev-workbench',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useState, useEffect, useCallback } = React
+
+    const TAB_ID = 'plugin-dev:workbench'
+    const API = '/plugin-dev/api'
+    const TEMPLATES = ['minimal', 'sidebar-ui']
+
+    /* ---------- 小工具 ---------- */
+    async function api(path, init) {
+      const res = await fetch(API + path, { cache: 'no-store', headers: { 'content-type': 'application/json' }, ...init })
+      let body = null
+      try { body = await res.json() } catch { body = null }
+      if (!res.ok || body?.ok === false) {
+        const msg = body?.error?.message ?? body?.message ?? ('HTTP ' + res.status)
+        throw new Error(msg)
+      }
+      return body
+    }
+
+    /* ---------- 主题化样式 ---------- */
+    const css = `
+.pdw{font-family:ui-monospace,SFMono-Regular,monospace;font-size:12px;line-height:1.6;padding:14px 16px;color:var(--theme-text,#ddd)}
+.pdw h3{margin:0 0 10px;font-size:13px;font-weight:600}
+.pdw .row{display:flex;gap:6px;margin-bottom:8px}
+.pdw input,.pdw select,.pdw textarea{background:var(--theme-input-bg,#111);color:var(--theme-text,#ddd);border:1px solid var(--theme-border,#333);border-radius:6px;padding:6px 8px;font-size:12px}
+.pdw input,.pdw select{flex:1}
+.pdw textarea{width:100%;box-sizing:border-box;font-family:inherit}
+.pdw button{background:var(--theme-input-bg,#1a1a1a);color:var(--theme-text,#ddd);border:1px solid var(--theme-border,#444);border-radius:6px;padding:5px 10px;font-size:11px;cursor:pointer}
+.pdw button:hover{border-color:var(--theme-accent,#4a9eff)}
+.pdw button:disabled{opacity:.45;cursor:not-allowed}
+.pdw button.ok{background:rgba(46,204,113,.12);border-color:rgba(46,204,113,.4)}
+.pdw button.danger{background:rgba(231,76,60,.12);border-color:rgba(231,76,60,.45)}
+.pdw .list{border:1px solid var(--theme-border,#333);border-radius:8px;overflow:hidden;margin-bottom:10px}
+.pdw .item{display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--theme-border,#2a2a2a)}
+.pdw .item:last-child{border-bottom:none}
+.pdw .item .nm{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pdw .st{font-size:10px;padding:2px 7px;border-radius:10px;flex:0 0 auto}
+.pdw .st.on{background:rgba(46,204,113,.15);color:#2ecc71}
+.pdw .st.off{background:rgba(255,193,7,.12);color:#f1c40f}
+.pdw .st.none{background:rgba(128,128,128,.14);color:#999}
+.pdw .filelist{max-height:200px;overflow:auto;border:1px solid var(--theme-border,#333);border-radius:8px;margin:8px 0}
+.pdw .file{display:block;width:100%;text-align:left;background:none;border:none;color:var(--theme-text,#ccc);padding:4px 10px;font-size:11px;cursor:pointer;border-radius:0}
+.pdw .file:hover{background:rgba(74,158,255,.08);color:var(--theme-accent,#4a9eff)}
+.pdw .logs{max-height:260px;overflow:auto;background:var(--theme-input-bg,#0c0c0c);border:1px solid var(--theme-border,#333);border-radius:8px;padding:8px 10px;margin-top:8px;white-space:pre-wrap;word-break:break-all}
+.pdw .log-ln{color:var(--theme-text-tertiary,#777);margin-right:6px}
+.pdw .log-lifecycle{color:#e0c46a}
+.pdw .log-cmd{color:#7ec8e3}
+.pdw .log-error{color:#e26d5a}
+.pdw .log-info{color:#9bbf88}
+.pdw .msg{margin:6px 0;padding:6px 10px;border-radius:6px;font-size:11px;white-space:pre-wrap;word-break:break-all}
+.pdw .msg.err{background:rgba(231,76,60,.1);border:1px solid rgba(231,76,60,.35)}
+.pdw .msg.ok{background:rgba(46,204,113,.08);border:1px solid rgba(46,204,113,.28)}
+.pdw .logcls{color:var(--theme-text-tertiary,#777);font-size:10px;cursor:pointer;text-align:right;margin-top:4px}
+`;
+
+    /* ---------- 面板主体 ---------- */
+    function WorkbenchPanel(_props) {
+      const [plugins, setPlugins] = useState([])
+      const [selected, setSelected] = useState(null)   // {name, files}
+      const [openFile, setOpenFile] = useState(null)   // rel path
+      const [content, setContent] = useState('')
+      const [logs, setLogs] = useState([])
+      const [msg, setMsg] = useState(null)             // {type, text}
+      const [busy, setBusy] = useState(false)
+      const [newName, setNewName] = useState('')
+      const [tpl, setTpl] = useState('minimal')
+      const [cmdInput, setCmdInput] = useState('npm --version')
+      const [output, setOutput] = useState('')
+      /* ---- P1：本地库 / 工作流 / 版本回滚 / 日志过滤 ---- */
+      const [view, setView] = useState('')      // '' | lib | wf | roll
+      const [lib, setLib] = useState([])
+      const [graph, setGraph] = useState('')
+      const [wfFiles, setWfFiles] = useState([])
+      const [wfSel, setWfSel] = useState('')
+      const [wfRes, setWfRes] = useState(null)
+      const [verPlugin, setVerPlugin] = useState('')
+      const [versions, setVersions] = useState([])
+      const [logFilter, setLogFilter] = useState('')
+      const [logLevel, setLogLevel] = useState('')
+
+      const refresh = useCallback(async () => {
+        try {
+          const p = await api('/plugins')
+          setPlugins(p.plugins ?? [])
+          setOpenFile((cur) => {
+            if (!cur) return cur
+            const still = (p.plugins ?? []).some((x) => x.name === selected?.name)
+            return still ? cur : null
+          })
+        } catch (e) { setMsg({ type: 'err', text: '列表加载失败: ' + String(e?.message ?? e) }) }
+      }, [selected?.name])
+      const refreshLogs = useCallback(async () => {
+        try { const l = await api('/logs'); setLogs(l.logs ?? []) } catch {}
+      }, [])
+      const refreshLib = useCallback(async () => {
+        try { const r = await api('/library'); setLib(r.library ?? []); const g = await api('/graph'); setGraph(g.svg ?? '') } catch {}
+      }, [])
+      const refreshWf = useCallback(async () => {
+        try { const r = await api('/workflows'); setWfFiles(r.files ?? []) } catch {}
+      }, [])
+
+      useEffect(() => {
+        refresh()
+        const t = setInterval(() => {
+          refresh()
+          refreshLogs()
+          refreshLib()
+          refreshWf()
+        }, 5000)
+        return () => clearInterval(t)
+      }, [refresh, refreshLogs])
+
+      useEffect(() => { refreshLogs() }, [refreshLogs])
+
+      const flash = (text, type = 'ok') => {
+        setMsg({ type, text: String(text) })
+        setTimeout(() => setMsg(null), 6000)
+      }
+
+      const doCreate = async () => {
+        if (!newName.trim()) return flash('请输入插件名', 'err')
+        setBusy(true)
+        try { const r = await api('/plugins/create', { method: 'POST', body: JSON.stringify({ name: newName.trim(), template: tpl }) }); flash('已生成 ' + newName.trim() + '（' + (r.files?.length ?? 0) + ' 个文件）'); setNewName(''); setSelected({ name: newName.trim(), files: r.files ?? [] }); refresh() }
+        catch (e) { flash(String(e?.message ?? e), 'err') }
+        finally { setBusy(false) }
+      }
+
+      const pickPlugin = async (name) => {
+        try {
+          setSelected({ name, files: [] })
+          const r = await api('/plugins/tree?plugin=' + encodeURIComponent(name))
+          setSelected({ name, files: r.files ?? [] })
+          setOpenFile(null); setContent('')
+        } catch (e) { flash(String(e?.message ?? e), 'err') }
+      }
+
+      const open = async (name, rel) => {
+        try { const r = await api('/plugins/file?plugin=' + encodeURIComponent(name) + '&file=' + encodeURIComponent(rel)); setOpenFile(rel); setContent(r.content ?? '') }
+        catch (e) { flash(String(e?.message ?? e), 'err') }
+      }
+
+      const save = async () => {
+        if (!selected || !openFile) return
+        setBusy(true)
+        try { await api('/plugins/file', { method: 'POST', body: JSON.stringify({ plugin: selected.name, file: openFile, content }) }); flash('已保存 ' + openFile) }
+        catch (e) { flash(String(e?.message ?? e), 'err') }
+        finally { setBusy(false) }
+      }
+
+      const doRun = async () => {
+        if (!selected) return flash('先选一个插件', 'err')
+        const parts = cmdInput.trim().split(/\s+/)
+        const cmd = parts.shift()
+        if (!cmd) return flash('命令不能为空', 'err')
+        setBusy(true); setOutput('')
+        try { const r = await api('/plugins/run', { method: 'POST', body: JSON.stringify({ plugin: selected.name, cmd, args: parts }) }); setOutput(r.output || '(无输出)'); if (!r.ok) flash('命令退出码 ' + r.exitCode, 'err'); refreshLogs() }
+        catch (e) { setOutput(String(e?.message ?? e)); flash(String(e?.message ?? e), 'err') }
+        finally { setBusy(false) }
+      }
+
+      const doReload = async () => {
+        if (!selected) return flash('先选一个插件', 'err')
+        setBusy(true)
+        try { const r = await api('/plugins/reload', { method: 'POST', body: JSON.stringify({ plugin: selected.name }) }); flash('热加载完成（快照已备份）'); refreshLogs(); setOpenFile(null) }
+        catch (e) { flash('热加载失败：' + String(e?.message ?? e) + '（可从 .versions 回滚）', 'err') }
+        finally { setBusy(false) }
+      }
+
+      const doDelete = async () => {
+        if (!selected) return
+        if (!confirm('确定删除 ' + selected.name + ' ？')) return
+        setBusy(true)
+        try { await api('/plugins/delete', { method: 'POST', body: JSON.stringify({ name: selected.name }) }); flash('已删除 ' + selected.name); setSelected(null); setOpenFile(null); setContent(''); refresh() }
+        catch (e) { flash(String(e?.message ?? e), 'err') }
+        finally { setBusy(false) }
+      }
+
+      const doInstallLib = async (name) => {
+        setBusy(true)
+        try { const r = await api('/library/install', { method: 'POST', body: JSON.stringify({ name }) }); flash('已安装 ' + r.plugin); refreshLib() }
+        catch (e) { flash(String(e?.message ?? e), 'err'); refreshLib() }
+        finally { setBusy(false) }
+      }
+      const doUninstallLib = async (name) => {
+        if (!confirm('确定从工作区移除 ' + name + ' ？（快照保留在 .versions）')) return
+        setBusy(true)
+        try { await api('/library/uninstall', { method: 'POST', body: JSON.stringify({ name }) }); flash('已移除 ' + name); refreshLib(); refresh() }
+        catch (e) { flash(String(e?.message ?? e), 'err') }
+        finally { setBusy(false) }
+      }
+      const doRunWf = async () => {
+        if (!wfSel) return flash('请选择工作流文件', 'err')
+        setBusy(true); setWfRes(null)
+        try { const r = await api('/workflow', { method: 'POST', body: JSON.stringify({ file: wfSel }) }); setWfRes(r); refreshLogs(); refresh() }
+        catch (e) { flash(String(e?.message ?? e), 'err') }
+        finally { setBusy(false) }
+      }
+      const doLoadVersions = async () => {
+        if (!verPlugin.trim()) return flash('请输入插件名', 'err')
+        try { const r = await api('/versions?plugin=' + encodeURIComponent(verPlugin.trim())); setVersions((r.versions ?? {})[verPlugin.trim()] ?? []) }
+        catch (e) { flash(String(e?.message ?? e), 'err') }
+      }
+      const doRollback = async (stamp) => {
+        if (!confirm('回滚 ' + verPlugin + ' 到 ' + stamp + ' ？（回滚前自动快照当前态）')) return
+        setBusy(true)
+        try { const r = await api('/rollback', { method: 'POST', body: JSON.stringify({ plugin: verPlugin.trim(), stamp }) }); flash('已回滚到 ' + stamp); refreshLogs() }
+        catch (e) { flash(String(e?.message ?? e), 'err') }
+        finally { setBusy(false) }
+      }
+
+      // ---- 渲染 ----
+      const rows = (plugins ?? []).map((p) =>
+        h('div', { key: p.name, className: 'pdw item', onClick: () => pickPlugin(p.name) },
+          h('span', { className: 'pdw nm' }, p.name),
+          h('span', { className: 'pdw st ' + (p.active ? 'on' : p.hasIndex ? 'off' : 'none') }, p.active ? '● 已加载' : p.hasIndex ? '○ 未加载' : '—'),
+        ))
+      return h('div', { className: 'pdw' },
+        h('style', null, css),
+        h('h3', null, '🧩 插件开发工作台'),
+        h('div', { className: 'pdw row' },
+          h('input', { value: newName, placeholder: '新插件名 (a-z0-9_-)', onChange: (e) => setNewName(e.target.value) }),
+          h('select', { value: tpl, onChange: (e) => setTpl(e.target.value) }, TEMPLATES.map((t2) => h('option', { key: t2, value: t2 }, t2))),
+          h('button', { className: 'ok', disabled: busy, onClick: doCreate }, '生成'),
+        ),
+        h('div', { className: 'pdw list', style: { maxHeight: 180, overflow: 'auto' } }, rows.length ? rows : h('div', { className: 'pdw item' }, h('span', { className: 'pdw nm' }, '（空工作区）'))),
+        msg ? h('div', { className: 'pdw msg ' + msg.type }, msg.text) : null,
+        selected ? h('div', null,
+          h('div', { className: 'pdw row' },
+            h('span', { style: { fontWeight: 600, fontSize: 12, flex: 1 } }, '▸ ' + selected.name),
+            h('button', { className: 'ok', disabled: busy, onClick: doReload }, '热加载'),
+            h('button', { className: 'danger', disabled: busy, onClick: doDelete }, '删除'),
+          ),
+          h('div', { className: 'pdw filelist' },
+            (selected.files ?? []).map((f) => h('button', { key: f, className: 'pdw file', onClick: () => open(selected.name, f) }, f.endsWith('/') ? '📁 ' + f : '📄 ' + f)),
+          ),
+          openFile ? h('div', null,
+            h('div', { className: 'pdw row' },
+              h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11 } }, openFile),
+              h('button', { className: 'ok', disabled: busy, onClick: save }, '保存'),
+            ),
+            h('textarea', { rows: 10, value: content, onChange: (e) => setContent(e.target.value), spellCheck: false, style: { fontSize: 11 } }),
+          ) : null,
+          h('div', { className: 'pdw row' },
+            h('input', { value: cmdInput, placeholder: 'npm / pnpm / node …（白名单）', onChange: (e) => setCmdInput(e.target.value), onKeyDown: (e) => { if (e.key === 'Enter') doRun() } }),
+            h('button', { disabled: busy, onClick: doRun }, '执行'),
+          ),
+          output ? h('pre', { className: 'pdw logs', style: { maxHeight: 140, marginTop: 4 } }, output) : null,
+        ) : h('div', { className: 'pdw' }, '（点选上方插件进入编辑器 / 执行 / 热加载）'),
+        h('div', { className: 'pdw logcls', onClick: () => setLogs([]) }, '清空日志窗口（仅本地 UI）'),
+        h('div', { className: 'pdw logs' },
+          logs.filter((l) => (logLevel ? l.level === logLevel : true) && (!logFilter || String(l.message).includes(logFilter))).length ? logs.filter((l) => (logLevel ? l.level === logLevel : true) && (!logFilter || String(l.message).includes(logFilter))).map((l, i2) =>
+            h('div', { key: i2 },
+              h('span', { className: 'pdw log-ln' }, new Date(l.ts).toLocaleTimeString()),
+              h('span', { className: 'pdw log-' + l.level }, ('[' + l.level + ':' + l.source + '] ')),
+              l.message,
+            )) : '（无日志）',
+        ),
+        /* ---- P1 副面板 ---- */
+        view === 'lib' ? h('div', null,
+          h('div', { className: 'pdw row', style: { marginTop: 10 } },
+            h('span', { style: { fontWeight: 600, fontSize: 12, flex: 1 } }, '📚 本地库（一键安装 / 卸载不污染快照）'),
+            h('button', { onClick: refreshLib, disabled: busy }, '刷新'),
+          ),
+          h('div', { className: 'pdw list', style: { maxHeight: 260, overflow: 'auto' } },
+            lib.length ? lib.map((x) => h('div', { key: x.name, className: 'pdw item' },
+              h('span', { className: 'pdw nm' }, x.name),
+              h('span', { className: 'pdw st ' + (x.installed ? 'on' : 'off') }, x.installed ? '● 已装' : '○ 可用'),
+              h('span', { className: 'pdw st none' }, (x.deps ?? []).join(',') || '无依赖'),
+              h('button', { disabled: busy, onClick: () => doInstallLib(x.name) }, x.installed ? '重装' : '安装'),
+              h('button', { disabled: busy, className: 'danger', onClick: () => doUninstallLib(x.name) }, '移除'),
+            )) : h('div', { className: 'pdw item' }, h('span', { className: 'pdw nm' }, '（本地库为空）')),
+          ),
+          graph ? h('div', { className: 'pdw', style: { marginTop: 10 } },
+            h('div', { className: 'pdw logcls' }, '依赖图（Kahn 分层：独立包在左，依赖在右）'),
+            h('div', { dangerouslySetInnerHTML: { __html: graph }, style: { overflow: 'auto', border: '1px solid var(--theme-border,#333)', borderRadius: 6, background: 'var(--theme-input-bg,#111)' } }),
+          ) : null,
+        ) : null,
+        view === 'wf' ? h('div', null,
+          h('div', { className: 'pdw row', style: { marginTop: 10 } },
+            h('span', { style: { fontWeight: 600, fontSize: 12, flex: 1 } }, '⚙️ 工作流（逐步执行，失败即停）'),
+            h('button', { onClick: refreshWf, disabled: busy }, '刷新'),
+          ),
+          h('div', { className: 'pdw row' },
+            h('select', { value: wfSel, onChange: (e) => setWfSel(e.target.value) },
+              [h('option', { key: '', value: '' }, '选择工作流文件')].concat(wfFiles.map((f) => h('option', { key: f, value: f }, f)))),
+            h('button', { className: 'ok', disabled: busy, onClick: doRunWf }, '运行'),
+          ),
+          wfRes ? h('div', { className: 'pdw list', style: { marginTop: 8 } },
+            (wfRes.steps ?? []).map((s) => h('div', { key: s.idx, className: 'pdw item' },
+              h('span', { className: 'pdw nm' }, s.idx + '. ' + s.action + (s.plugin ? ' @' + s.plugin : '')),
+              h('span', { className: 'pdw st ' + (s.status === 'ok' ? 'on' : s.status === 'failed' ? 'off' : 'none') }, s.status),
+              s.error ? h('span', { style: { color: 'var(--theme-danger,#e74c3c)', fontSize: 11 } }, ' ' + s.error) : null,
+            ))) : null,
+        ) : null,
+        view === 'roll' ? h('div', null,
+          h('div', { className: 'pdw row', style: { marginTop: 10 } },
+            h('input', { value: verPlugin, placeholder: '插件名', onChange: (e) => setVerPlugin(e.target.value), style: { flex: 1 } }),
+            h('button', { onClick: doLoadVersions, disabled: busy }, '快照列表'),
+          ),
+          h('div', { className: 'pdw list', style: { maxHeight: 260, overflow: 'auto' } },
+            versions.length ? versions.map((v) => h('div', { key: v, className: 'pdw item' },
+              h('span', { className: 'pdw nm' }, v),
+              h('button', { disabled: busy, onClick: () => doRollback(v) }, '回滚'),
+            )) : h('div', { className: 'pdw item' }, h('span', { className: 'pdw nm' }, '（无快照）')),
+          ),
+        ) : null,
+        view ? h('div', { className: 'pdw row', style: { marginTop: 8 } },
+          h('button', { onClick: () => setView('') }, '← 返回主面板'),
+        ) : h('div', { className: 'pdw row', style: { marginTop: 8 } },
+          h('button', { onClick: () => setView('lib') }, '📚 本地库'),
+          h('button', { onClick: () => setView('wf') }, '⚙️ 工作流'),
+          h('button', { onClick: () => setView('roll') }, '🕘 版本回滚'),
+        ),
+      )
+    }
+
+    const inject = ['slots']
+
+    function apply(ctx) {
+      ctx.effect(() => {
+        const sidebar = ctx.get('betterSidebar')
+        if (!sidebar) {
+          console.warn('[plugin-dev:workbench] betterSidebar 服务不可用，tab 未注册')
+          return
+        }
+        let off
+        try {
+          off = sidebar.registerTab({
+            id: TAB_ID,
+            title: '插件开发',
+            order: 99,
+            description: '插件模板 / 文件编辑 / 白名单命令 / 热加载 / 调试日志',
+            icon: (size) => h('span', { 'aria-hidden': true, style: { fontSize: size ?? 16 } }, '🧩'),
+            component: (props) => h(WorkbenchPanel, { ctx, ...props }),
+          })
+          console.log('[plugin-dev:workbench] registerTab ok')
+        } catch (e) {
+          console.warn('[plugin-dev:workbench] registerTab failed', e)
+          return
+        }
+        return () => { try { typeof off === 'function' && off() } catch {} }
+      }, 'plugin-dev-workbench: register tab')
+      // 设置页入口（同时满足注入器骨架校验：client 需含一个已知 slot 的 register 调用）
+      ctx.slots.inject('settings.section', () => ctx.slots.register({
+        name: 'settings.section',
+        id: 'plugin-dev-workbench',
+        order: 999,
+        label: () => '插件开发工作台',
+        value: 'plugin-dev-workbench'
+      }, () => React.createElement('div', { className: 'pdw' }, '插件开发工作台：模板 / 文件 / 命令 / 热加载 / 日志通行于右侧栏 tab。')))
+    }
+
+    return { apply, inject }
+  },
+})

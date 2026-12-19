@@ -1,0 +1,12 @@
+# dsh-plugin-dev-workbench bundle patch
+#
+# 挂载方式：把本插件加入 profile 的 dsh.profile.bundles（ds-plugin add 或手动），
+# 或运行时 dsh-super-injector dev_inject_plugin 注入。
+#
+# 双挂载保护：如果 profile 里另一个 enabled entry 已经装配了本插件，
+# 本行退让（同 better-sidebar 的 aggregate guard 思路），
+# 避免 /plugin-dev/api 前缀路由重复注册导致整棵插件树启动失败。
+- insert:
+    - id: plugin-dev-workbench
+      name: 'dsh-plugin-dev-workbench'
+      disabled: !!js "[...ctx.loader.entries()].some((e) => e.options.name === 'dsh-plugin-dev-workbench' && e.options.id !== 'plugin-dev-workbench' && !e.disabled)"

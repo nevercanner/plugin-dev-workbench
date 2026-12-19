@@ -1,0 +1,29 @@
+{
+  "name": "__PLUGIN_NAME__",
+  "version": "0.0.1",
+  "description": "sidebar UI DSH plugin (defines its own tab inside better-sidebar)",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.2.0",
+    "react": "^18.2.0"
+  },
+  "manifestVersion": 1
+}

@@ -1,0 +1,4 @@
+# __PLUGIN_NAME__ bundle patch
+- insert:
+    - id: __PLUGIN_NAME__
+      name: '__PLUGIN_NAME__'
