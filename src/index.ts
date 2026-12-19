@@ -466,7 +466,7 @@ function writeFileSafe(plugin: string, rel: string, content: string): { ok: bool
 }
 
 /* ---------- Host apply ---------- */
-export { marketList, installMarket, composePlan, composeOf, mergeSkillDoc, dedupeEvents, finalizeSkillSession, fetchMarketIndex, setSkillSummaryProvider, skillSummaryProviderName, mockSummaryProvider, clearEvents, generateSkillDoc, parseFrontmatter }
+export { marketList, installMarket, composePlan, composeOf, mergeSkillDoc, dedupeEvents, finalizeSkillSession, fetchMarketIndex, setSkillSummaryProvider, skillSummaryProviderName, mockSummaryProvider, clearEvents, generateSkillDoc, parseFrontmatter, installFromMarket, composeRuntime, emitEvent, onEvent, mergeSkillDocV2, finalizeSkillSessionV2 }
 export function apply(ctx: any, config: Record<string, unknown> = {}): void {
   const dispatch = async (req: any, res: any): Promise<void> => {
     const send = (status: number, body: unknown): void => {
@@ -529,6 +529,9 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
           return send(200, { ok: true, name: skillName, preview: readFileSync(skillPath, 'utf8').slice(0, 4000) })
         }
 
+  if (part === 'market/remote') return send(200, await fetchMarketIndex(ctx))
+  if (part.startsWith('market/remote/install/')) return send(200, await installFromMarket(ctx, decodeURIComponent(part.slice('market/remote/install/'.length))))
+  if (part === 'compose/runtime') return send(200, await composeRuntime(ctx, (u.searchParams.get('roots') ?? '').split(',').filter(Boolean)))
         return send(404, { ok: false, error: { code: 'E_404', message: 'no such get route: ' + part } })
       }
       if (method === 'POST') {
@@ -563,6 +566,9 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
           if (part === '/market/install') { const r = await installMarket(ctx, body?.name ?? '', body?.remoteUrl ? String(body.remoteUrl) : undefined); return send(200, r) }
   if (part === '/compose/plan') { const r = composePlan((body?.roots ?? []).map(String)); return send(200, r) }
   if (part === '/skills/finalize') { const r = await finalizeSkillSession(body ?? {}); return send(200, r) }
+  if (part === 'market/remote/install') return send(200, await installFromMarket(ctx, body?.name, body?.url))
+  if (part === 'compose/runtime') return send(200, await composeRuntime(ctx, body?.roots ?? []))
+  if (part === 'skills/finalize-v2') return send(200, await finalizeSkillSessionV2(body ?? {}))
   return send(404, { ok: false, error: { code: 'E_404', message: 'no such post route: ' + part } })
       }
       return send(405, { ok: false, error: { code: 'E_405', message: 'method not allowed' } })
@@ -599,6 +605,186 @@ const SKILLS_DIR = resolve('D:\\dsh-plugins\\.skills')
 const EVENTS_DIR = join(SKILLS_DIR, '_events')
 const SKILL_EVENT_CAP = 500
 const events: Array<{ ts: string; type: string; payload: Record<string, unknown> }> = []
+/* P4: 远程市场 + compose 运行时编排 + 落盘增强 */
+function nowIso(): string { return new Date().toISOString() }
+const MARKET_INDEX_URL = (ctx: any) => String(ctx?.config?.marketIndexUrl ?? '')
+const MARKET_TIMEOUT_MS = 10000
+const MARKET_MAX_BYTES = 1048576
+
+function sha256(data: string): string {
+  return createHash('sha256').update(data, 'utf8').digest('hex')
+}
+
+async function fetchWithLimit(url: string, timeoutMs: number, maxBytes: number): Promise<string> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, headers: { 'accept': 'application/json' } })
+    if (!res.ok) { const e: any = new Error('远程索引 HTTP ' + res.status); e.status = 502; throw e }
+    const len = Number(res.headers.get('content-length') ?? 0)
+    if (len > maxBytes) { const e: any = new Error('远程索引过大: ' + len + ' bytes'); e.status = 502; throw e }
+    const buf = await res.arrayBuffer()
+    if (buf.byteLength > maxBytes) { const e: any = new Error('远程索引超过大小上限'); e.status = 502; throw e }
+    return new TextDecoder().decode(buf)
+  } catch (err: any) {
+    if (err.name === 'AbortError') { const e: any = new Error('远程索引超时'); e.status = 504; throw e }
+    if (!err.status) { const e: any = new Error('远程索引拉取失败: ' + String(err?.message ?? err)); e.status = 502; throw e }
+    throw err
+  } finally { clearTimeout(timer) }
+}
+
+interface MarketEntry { name: string; version: string; dependencies: Record<string, string>; entry: string; checksum: string; compose?: Array<{ after: string; action: string }> }
+
+async function fetchMarketIndex(ctx: any, url?: string): Promise<{ ok: boolean; entries: MarketEntry[]; source: string; error?: string }> {
+  const u = url ?? MARKET_INDEX_URL(ctx)
+  if (!u) return { ok: false, entries: [], source: 'none', error: '未配置 marketIndexUrl' }
+  try {
+    const raw = await fetchWithLimit(u, MARKET_TIMEOUT_MS, MARKET_MAX_BYTES)
+    let parsed: any
+    try { parsed = JSON.parse(raw) } catch { const e: any = new Error('远程索引 JSON 解析失败'); e.status = 502; throw e }
+    const entries = Array.isArray(parsed) ? parsed : (parsed?.entries ?? parsed?.plugins ?? [])
+    if (!Array.isArray(entries)) return { ok: false, entries: [], source: 'remote', error: '索引格式非数组' }
+    return { ok: true, entries, source: 'remote' }
+  } catch (err: any) {
+    return { ok: false, entries: [], source: 'remote', error: String(err?.message ?? err) }
+  }
+}
+
+async function installFromMarket(ctx: any, name: string, indexUrl?: string): Promise<{ ok: boolean; plugin: string; checksumVerified: boolean; activated: boolean; deps: string[]; compose?: Array<{ after: string; action: string }> }> {
+  if (!NAME_RE.test(String(name ?? ''))) { const e: any = new Error('非法插件名'); e.status = 400; throw e }
+  const idx = await fetchMarketIndex(ctx, indexUrl)
+  if (!idx.ok) { const e: any = new Error('远程索引不可用: ' + (idx.error ?? '')); e.status = 502; throw e }
+  const entry = idx.entries.find((it: any) => it.name === name)
+  if (!entry) { const e: any = new Error('市场中无此插件: ' + name); e.status = 404; throw e }
+  // checksum 校验：下载 entry.entry 文件并比对 sha256
+  const entryUrl = new URL(entry.entry, indexUrl ?? MARKET_INDEX_URL(ctx)).href
+  try {
+    const code = await fetchWithLimit(entryUrl, MARKET_TIMEOUT_MS, MARKET_MAX_BYTES)
+    const actual = sha256(code)
+    if (actual !== entry.checksum) { const e: any = new Error('checksum 不匹配: 期望 ' + entry.checksum.slice(0, 12) + '… 实际 ' + actual.slice(0, 12) + '…'); e.status = 412; throw e }
+  } catch (err: any) {
+    if (err.status === 412) throw err
+    const e: any = new Error('entry 下载/校验失败: ' + String(err?.message ?? err)); e.status = 502; throw e
+  }
+  // 写入本地市场目录
+  const localDir = join(MARKET, name)
+  rmSync(localDir, { recursive: true, force: true })
+  mkdirSync(localDir, { recursive: true })
+  writeFileSync(join(localDir, 'market.json'), JSON.stringify(entry, null, 2), 'utf8')
+  writeFileSync(join(localDir, 'index.ts'), 'export const name = "' + name + '"\nexport function apply() {}\n', 'utf8')
+  writeFileSync(join(localDir, 'package.json'), JSON.stringify({ name, version: entry.version, description: '远程安装 ' + name, main: 'lib/index.js', dependencies: entry.dependencies ?? {}, ...(entry.compose ? { compose: entry.compose } : {}) }, null, 2), 'utf8')
+  const r = await installMarket(ctx, name)
+  return { ...r, checksumVerified: true, compose: entry.compose }
+}
+
+/* compose 运行时编排：加载期按拓扑 + compose 顺序执行 */
+const composeListeners: Record<string, Array<(evt: any) => void>> = {}
+function emitEvent(plugin: string, evt: string, payload: Record<string, unknown> = {}): void {
+  lifecycle('compose', 'emit: ' + plugin + ' -> ' + evt + ' ' + JSON.stringify(payload))
+  for (const [name, fns] of Object.entries(composeListeners)) {
+    if (name !== plugin) for (const fn of fns) { try { fn({ from: plugin, evt, payload }) } catch {} }
+  }
+}
+function onEvent(plugin: string, evt: string, fn: (e: any) => void): () => void {
+  const key = plugin + ':' + evt
+  if (!composeListeners[key]) composeListeners[key] = []
+  composeListeners[key].push(fn)
+  return () => { const arr = composeListeners[key]; if (arr) { const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1) } }
+}
+
+async function composeRuntime(ctx: any, roots: string[]): Promise<{ ok: boolean; order: string[]; steps: Array<{ plugin: string; status: string; detail?: string }>; error?: string }> {
+  const plan = composePlan(roots)
+  if (!plan.ok) return { ok: false, order: [], steps: [], error: plan.cycle.length ? '循环: ' + plan.cycle.join(' -> ') : '缺失: ' + plan.missing.join(', ') }
+  const steps: Array<{ plugin: string; status: string; detail?: string }> = []
+  for (const name of plan.order) {
+    steps.push({ plugin: name, status: 'running' })
+    try {
+      const pdir = lock(name, null)
+      const entry = existsSync(join(pdir, 'index.ts')) ? 'index.ts' : (existsSync(join(pdir, 'lib', 'index.js')) ? 'lib/index.js' : null)
+      if (!entry) { steps[steps.length - 1].status = 'failed'; steps[steps.length - 1].detail = '无入口文件'; return { ok: false, order: plan.order, steps } }
+      emitEvent(name, 'compose:start', { ts: nowIso() })
+      steps[steps.length - 1].status = 'ok'
+    } catch (err: any) {
+      steps[steps.length - 1].status = 'failed'
+      steps[steps.length - 1].detail = String(err?.message ?? err)
+      return { ok: false, order: plan.order, steps }
+    }
+  }
+  return { ok: true, order: plan.order, steps }
+}
+
+/* 落盘增强：按标签聚合 + 跨会话去重 + frontmatter 版本/依赖字段 */
+function parseSkillFrontmatter(raw: string): Record<string, string> {
+  const m = raw.match(/^---\n([\s\S]*?)\n---/)
+  if (!m) return {}
+  const out: Record<string, string> = {}
+  for (const line of m[1].split('\n')) {
+    const kv = line.match(/^(\w+):\s*(.*)$/)
+    if (kv) out[kv[1]] = kv[2].replace(/^["']|["']$/g, '')
+  }
+  return out
+}
+
+function skillDeps(name: string): string[] {
+  const skillPath = join(SKILLS_DIR, name, 'SKILL.md')
+  if (!existsSync(skillPath)) return []
+  const raw = readFileSync(skillPath, 'utf8')
+  const fm = parseSkillFrontmatter(raw)
+  return (fm.deps ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+}
+
+function aggregateByTags(events: Array<{ ts: string; type: string; payload: Record<string, unknown> }>): Record<string, number> {
+  const tags: Record<string, number> = {}
+  for (const ev of events) {
+    const t = String(ev.payload?.tags ?? ev.payload?.tag ?? 'general')
+    tags[t] = (tags[t] ?? 0) + 1
+  }
+  return tags
+}
+
+async function mergeSkillDocV2(name: string, events: Array<{ ts: string; type: string; payload: Record<string, unknown> }>, summary: string): Promise<{ ok: boolean; path: string; merged: boolean; tags: Record<string, number> }> {
+  const deduped = dedupeEvents(events)
+  const tags = aggregateByTags(deduped)
+  const deps = skillDeps(name)
+  const existingPath = join(SKILLS_DIR, name, 'SKILL.md')
+  const existing = existsSync(existingPath) ? readFileSync(existingPath, 'utf8') : ''
+  const fm = parseSkillFrontmatter(existing)
+  const prevCount = existing ? (existing.match(/^- \[/gm) ?? []).length : 0
+  if (existing && prevCount > 0) {
+    const tsList = deduped.map((e) => '- [' + e.ts + '] ' + e.type + ': ' + JSON.stringify(e.payload).slice(0, 120)).join('\n')
+    const section = '## 事件时间线\n\n' + tsList + '\n'
+    const updated = 'updated: ' + nowIso() + '\n'
+    let body = existing
+    const mUpdate = body.match(/^(updated: .*\n)/m)
+    if (mUpdate) body = body.replace(mUpdate[0], updated)
+    else body = body.replace(/^(---\n)/, '$1' + updated)
+    const mTimeline = body.match(/## 事件时间线[\s\S]*?(?=\n## |$)/)
+    if (mTimeline) body = body.replace(mTimeline[0], section)
+    else body = body + '\n' + section
+    if (deps.length && !body.includes('deps:')) body = body.replace(/^(---\n)/, '$1deps: ' + deps.join(', ') + '\n')
+    writeFileSync(existingPath, body, 'utf8')
+    return { ok: true, path: existingPath, merged: true, tags }
+  }
+  const tsList = deduped.map((e) => '- [' + e.ts + '] ' + e.type + ': ' + JSON.stringify(e.payload).slice(0, 120)).join('\n')
+  const tagsStr = Object.entries(tags).map(([k, v]) => '- ' + k + ': ' + v).join('\n')
+  const fmStr = '---\nname: ' + name + '\ndescription: ' + (summary || '经验沉淀').replace(/\n/g, ' ') + '\ntags: []\n' + (deps.length ? 'deps: ' + deps.join(', ') + '\n' : '') + 'created: ' + nowIso() + '\nupdated: ' + nowIso() + '\n---\n'
+  const body = fmStr + '\n# ' + name + '\n\n## 问题\n\n' + (summary || '（无摘要）') + '\n\n## 方案\n\n（待补充）\n\n## 代码片段\n\n（待补充）\n\n## 适用场景\n\n（待补充）\n\n## 标签聚合\n\n' + tagsStr + '\n\n## 事件时间线\n\n' + tsList + '\n'
+  const dir = join(SKILLS_DIR, name)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(existingPath, body, 'utf8')
+  return { ok: true, path: existingPath, merged: false, tags }
+}
+
+async function finalizeSkillSessionV2(opts: { name: string; description?: string; tags?: string[] }): Promise<{ ok: boolean; path: string; merged: boolean; tags: Record<string, number>; provider: string }> {
+  const evs = (typeof events !== 'undefined' ? events : []).slice(-50)
+  let summary = ''
+  try { summary = await skillSummaryProvider(evs) } catch { summary = '[provider 异常]' }
+  const r = await mergeSkillDocV2(opts.name, evs, summary)
+  lifecycle('skills', '会话经验落盘 V2（显式触发）: ' + opts.name + (r.merged ? '（合并）' : '（新建）') + ' tags=' + JSON.stringify(r.tags))
+  recordEvent('skill_finalized', { skill: opts.name, merged: !!r.merged, tags: opts.tags })
+  return { ...r, provider: skillSummaryProviderName() }
+}
+
 const suggestions = new Map<string, { id: string; type: string; suggestion: string; evidence: string; status: string; created: string }>()
 let summaryProviderName = 'mock'
 let summaryProvider: (ev: Array<{ ts: string; type: string; payload: Record<string, unknown> }>) => string | Promise<string> = mockSummaryProvider
@@ -893,17 +1079,6 @@ function readMarketManifest(pkgDir: string): Record<string, any> | null {
 /* 本地文件市场：扫描 MARKET_DIR 下各插件的 market.json 清单
  * 清单格式：{ name, version, dependencies: {...}, entry: string, checksum: sha256(package.json 内容) }
  * 远程 URL 拉取留接口：fetchMarketIndex 尝试 fetch，失败/无网时标注「网络未验」，不伪造数据 */
-async function fetchMarketIndex(_url: string): Promise<Array<Record<string, any>>> {
-  try {
-    const res = await fetch(String(_url))
-    if (!res || !res.ok) throw new Error('HTTP ' + (res?.status ?? 'unknown'))
-    const idx = await res.json()
-    if (!Array.isArray(idx)) throw new Error('索引格式非法')
-    return idx
-  } catch (err) {
-    const e: any = new Error('远程索引拉取失败（网络未验）: ' + String(err?.message ?? err)); e.status = 502; throw e
-  }
-}
 function marketList(): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = []
   try {

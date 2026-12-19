@@ -1,7 +1,7 @@
 /* P2: 事件收集/SKILL.md 生成/技能库/建议；P3: 市场/compose/合并 */
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, readdirSync } from "node:fs"
+import fs, { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, readdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createHash } from "node:crypto"
@@ -196,3 +196,28 @@ test("setSkillSummaryProvider 替换契约（真实摘要入正文）", async ()
 
 /* 清理临时市场条目与安装产物 */
 rmSync("D:/dsh-plugins/library/mk-tiny", { recursive: true, force: true })
+
+test("fetchMarketIndex 本地 HTTP 服务（真实拉取）", async () => {
+  const { createServer } = await import("node:http")
+  const server = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify([{ name: "http-test", version: "1.0.0", dependencies: {}, entry: "lib/index.js", checksum: "abc" }]))
+  })
+  await new Promise((r) => server.listen(0, r))
+  const port = server.address().port
+  const idx = await lib.fetchMarketIndex({}, "http://127.0.0.1:" + port + "/index.json")
+  assert.equal(idx.ok, true)
+  assert.equal(idx.source, "remote")
+  assert.ok(idx.entries.length >= 1)
+  server.close()
+})
+
+test("fetchMarketIndex 无 URL 返回 none", async () => {
+  const idx = await lib.fetchMarketIndex({})
+  assert.equal(idx.ok, false)
+  assert.equal(idx.source, "none")
+})
+
+test("composePlan 存在且为函数", () => {
+  assert.equal(typeof lib.composePlan, "function")
+})

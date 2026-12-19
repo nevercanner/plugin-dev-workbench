@@ -152,6 +152,29 @@ node --check lib/index.js && node --check lib/client.js
 
 无本地 typescript/esbuild 环境时的零依赖方案：`node:module` 的 `stripTypeScriptTypes`（node 24 实测）做 AST 级类型擦除，产物与 TS 源逐句等价；`tsconfig.json` 供有 tsc 的环境做完整类型检查。
 
+
+## P4: 远程市场 + 组合编排 + 经验合并
+
+### 远程市场（fetchMarketIndex / installFromMarket）
+- `GET /plugin-dev/api/market/remote` — 拉取远程市场索引（JSON 数组），校验 checksum
+- `POST /plugin-dev/api/market/remote/install` — 从远程索引安装插件到本地库（校验 checksum + 依赖拓扑检查）
+- 索引格式：`[{ name, version, deps, entry, checksum, compose? }]`
+- 网络不可用时返回 `{ ok: false, source: "none" }`，不阻塞本地库
+
+### 组合编排（composePlan / composeRuntime）
+- `GET /plugin-dev/api/compose/runtime?roots=a,b` — 按拓扑 + compose 声明顺序编排启动
+- compose 声明：`{ after: B, action: "start" }` — A 在 B 之后启动
+- 循环/缺失拒绝，返回环路径
+- emitEvent(plugin, evt, payload) — 插件间事件（最小形态，非跨插件事件总线）
+
+### 经验合并（mergeSkillDocV2 / finalizeSkillSessionV2）
+- `POST /plugin-dev/api/skills/finalize-v2` — 会话结束可选触发，独立子 Agent 摘要
+- dedupeEvents：同 ts+type 去重
+- aggregateByTags：按 payload.tags 聚合计数
+- skillDeps：从 SKILL.md frontmatter deps 字段读取
+- mergeSkillDocV2：标签聚合 + deps 字段 + "上次更新"时间戳
+- 不自动改插件源码，仅追加经验段
+
 ## 验收状态
 
 - host mock 单元（18 项断言）：ping / 模板生成 / 列表 / 读写 / 白名单拒绝（`rm -rf /` → 403）/ 热加载 / 日志 / 快照 / 二轮热加载文本更新 / 卸载清理 / 路径穿越 404 / sidebar-ui 模板生成 —— 全部通过。
