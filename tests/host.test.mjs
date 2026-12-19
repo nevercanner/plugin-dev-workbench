@@ -8,7 +8,7 @@ const WORKSPACE = 'D:\\dsh-plugins\\workspaces'
 const SKILLS_DIR = 'D:\\dsh-plugins\\.skills'
 const modUrl = 'file:///' + path.join(root, 'lib', 'index.js').replace(/\\/g, '/')
 const mod = await import(modUrl)
-const { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin } = mod
+const { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, installLibrary, uninstallLibrary } = mod
 
 test('事件收集：写入数组并按时间倒序返回，上限 500', () => {
   const before = events.length
@@ -124,4 +124,19 @@ test('创建插件：引用技能注入 SKILL.md 头部注释', () => {
     fs.rmSync(path.join(WORKSPACE, 'unit-ref-plugin'), { recursive: true, force: true })
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('install → uninstall → install roundtrip (uninstall removes dir)', async () => {
+  const stubCtx = { isolate: () => ({}), effect: () => () => {}, logger: { info() {}, error() {} } }
+  // 清理前置状态（工作区可能已有同名目录，install 对已存在目录是 409 保护行为；目录可能不存在则跳过）
+  if (fs.existsSync(path.join(WORKSPACE, 'lib-core'))) uninstallLibrary(stubCtx, 'lib-core')
+  const r1 = await installLibrary(stubCtx, 'lib-core')
+  assert.equal(r1.ok, true, 'install #1 ok')
+  const u = uninstallLibrary(stubCtx, 'lib-core')
+  assert.equal(u.ok, true, 'uninstall ok')
+  assert.equal(fs.existsSync(path.join(WORKSPACE, 'lib-core')), false, 'workspace dir removed by uninstall')
+  const r2 = await installLibrary(stubCtx, 'lib-core')
+  assert.equal(r2.ok, true, 'reinstall after uninstall ok')
+  assert.ok(r2.files.length > 0, 'reinstall brings files')
+  if (fs.existsSync(path.join(WORKSPACE, 'lib-core'))) uninstallLibrary(stubCtx, 'lib-core')
 })

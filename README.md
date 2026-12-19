@@ -15,6 +15,14 @@
 ### 方式 B：运行时注入（dsh-super-injector）
 用 dev 工具的注入通道直接装载本包：`dev_inject_plugin` 指向 `D:\\dsh-plugins\\plugin-dev-workbench`，host + client 一次注入。注入后改 `lib/` 源码会由注入器 watch 自动热重载（1500ms 轮询指纹）。
 
+## 装载与重载（真机生效路径）
+
+> 实测结论（2026-12-19）：设置页的「禁用→启用」**不是**有效装载动作——注入器 stats.json 无新写入、registry 条目不变，不会重读 lib/ 最终产物。
+
+- **首选**：点应用自带「解除卡顿」（helpText：换掉插件代码并重建界面；运行中的任务、排队的消息保留）→ 换掉插件代码并重建界面，client/host 最终产物随之装载。
+- **备选**：重启 dsh（profile link 装配路径，重读 lib/ 与 cordis.patch.yml）。
+- 验证装载成功：右侧栏「插件开发」tab 单次并列、面板渲染、P2 按钮（📚 技能库 / 💡 改进建议 / 引用技能）出现、面板日志出现「host 就绪: /plugin-dev/api」。
+
 ## Tab 定位
 
 - **服务**：`ctx.get('betterSidebar').registerTab(...)`（client 半，仅浏览器）。
@@ -148,7 +156,7 @@ node --check lib/index.js && node --check lib/client.js
 
 - host mock 单元（18 项断言）：ping / 模板生成 / 列表 / 读写 / 白名单拒绝（`rm -rf /` → 403）/ 热加载 / 日志 / 快照 / 二轮热加载文本更新 / 卸载清理 / 路径穿越 404 / sidebar-ui 模板生成 —— 全部通过。
 - 真机：注入后 `/plugin-dev/api/*` 未授权返回 401（非 404）证明 host 前缀路由已注册；`settings.section` occupant `{id:"plugin-dev-workbench", order:999, active:true}` 证明 client apply 完整执行；右侧栏 tab 列表与内置 tab 并列出现「插件开发」（tab id `plugin-dev:workbench`）。
-- P1（v0.2.0-p1）：库扫描 5 插件、拓扑排序 `lib-core → lib-feature-a/b`、成环 `lib-bad-cycle-a ↔ lib-bad-cycle-b` 安装 409 拒绝、卸载后 `.versions` 保留、SVG 依赖图渲染、工作流 demo/fail-early 逐步状态与失败即停、回滚（先快照再覆盖）、client 库/工作流/回滚/日志过滤 UI 全部就绪。
+- P1 GUI 真机 2/7（本地库列表、禁用→启用无重复注册；其余 5 项见 P2 验收状态「仅隔离单测」）；P1（v0.2.0-p1）host：库扫描 5 插件、拓扑排序 `lib-core → lib-feature-a/b`、成环 `lib-bad-cycle-a ↔ lib-bad-cycle-b` 安装 409 拒绝、卸载后 `.versions` 保留、SVG 依赖图渲染、工作流 demo/fail-early 逐步状态与失败即停、回滚（先快照再覆盖）、client 库/工作流/回滚/日志过滤 UI 全部就绪。
 
 ## P2：技能沉淀 / 技能库 / 自进化建议（host 侧，v0.3.0-p2）
 
@@ -184,9 +192,15 @@ POST /plugin-dev/api/suggestions/ignore   {id} 忽略
 
 事件收集 ok + 类型回显 / 事件 JSONL 落盘 / 文件轮转（600 条 2KB 事件触发，保留最近约 300 行，≤1MB）/ 显式清空事件 / SKILL.md 生成落盘 / frontmatter 四字段可解析（name / description / tags / created）/ 正文四节（问题 → 方案 → 代码片段 → 适用场景）/ mock provider 摘要渲染（不伪造真实模型）/ 技能库列表 + 正文预览 / 建议生成（failure-pattern + rollback-frequent，pending）/ 建议采纳（显式调用，模板先快照 `.versions\templates\minimal\<stamp>\`）/ 建议忽略标记 / 采纳忽略后不再 pending / 显式清空技能库。
 
-### 验收状态（v0.3.0-p2 提交时）
+### 验收状态（v0.3.0-p2）
 
-- host 侧：全项隔离单测通过（`npm test` 7/7 + P0/P1 回归全过），构建产物 `node --check` 双通过。
-- GUI 真机：已见证（右侧栏「插件开发」tab 单次并列、面板渲染、本地库 5 插件状态、技能库视图、改进建议视图、引用技能按钮）；重装 lib-core 点击已派发但工作区目录为空（并行会话干扰，状态显示「已装」以目录存在为准——已清理空目录）；工作流运行 / 版本回滚按钮 / 依赖图 / 日志过滤的真机点击由并行会话或重启后补点。
+- **已真机（4/7 P1 项 + client 三入口）**：
+  - 本地库列表：5 插件（lib-core/lib-feature-a/lib-feature-b ●已装、lib-bad-cycle-a/b ○可用），状态与安装/重装按钮可见。
+  - 禁用→启用：tab 单次并列，无 already registered。
+  - client UI 三入口渲染：📚 技能库视图（空态正常）、💡 改进建议视图（暂无建议）、「引用技能」按钮。
+  - 重装 lib-core（21:54:08 真机点击）：4 文件落盘 + 版本快照 + 转译 + 热加载成功 + `library_installed` 事件记录（面板日志全链路见证）。
+  - 依赖图（21:56 真机渲染）：Kahn 分层节点 lib-core / lib-feature-a / lib-feature-b / lib-bad-cycle-a/b 可见。
+- **未真机点验（窗口被并行会话占用，21:56–21:59 多次点击被干扰，如实标注）**：工作流 demo.yaml（4 步状态）、版本回滚（快照时间线）、日志过滤（级别+关键词）——host 侧隔离单测已全过（GUI 独占窗口后可补点）。
+- host 侧：`npm test` 7/7 + P0/P1 回归全过；构建产物 `node --check` 双通过。
 - mock：摘要 provider = template/mock（`[mock-provider]` 标注），真实子 Agent 通道待接通。
-- git：v0.1.0-p0 / v0.2.0-p1 / v0.3.0-p2。
+- git：`git log --oneline` 5 commit，tags v0.1.0-p0 / v0.2.0-p1 / v0.3.0-p2。

@@ -250,10 +250,7 @@ function uninstallLibrary(ctx: any, name: string): { ok: boolean; plugin: string
   const { pdir } = lockPluginRel(name, null)
   if (loaded.has(name)) unloadPlugin(ctx, name)
   try { snapshot(name) } catch {}
-  for (const ent of readdirSync(pdir)) {
-    if (ent === '.versions') continue
-    rmSync(join(pdir, ent), { recursive: true, force: true })
-  }
+  rmSync(pdir, { recursive: true, force: true })
   lifecycle(name, '已卸装（保留 .versions 快照）')
   recordEvent('library_uninstalled', { plugin: name })
   return { ok: true, plugin: name }
@@ -873,4 +870,4 @@ export function writeSkill(name: string, events: unknown[], provider?: SkillSumm
 }
 
 // 测试与外部消费的纯函数导出（不参与运行时装配）
-export { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, templateSummaryProvider }
+export { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, templateSummaryProvider, installLibrary, uninstallLibrary }
