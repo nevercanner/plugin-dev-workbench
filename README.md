@@ -175,6 +175,13 @@ node --check lib/index.js && node --check lib/client.js
 - mergeSkillDocV2：标签聚合 + deps 字段 + "上次更新"时间戳
 - 不自动改插件源码，仅追加经验段
 
+
+### P5: GUI 客户端集成
+
+- 远程市场视图（🌐 远程市场）：拉取远程索引 → 列表展示 → 一键安装（校验 checksum + 依赖拓扑）
+- 组合编排视图（🔗 组合编排）：输入 roots → 按拓扑 + compose 声明顺序编排 → 逐步状态
+- 经验合并视图（📝 经验合并）：输入技能名 → 去重 + 标签聚合 + 追加经验段 → provider 名展示
+- 全部在 WorkbenchPanel 内子 tab，不新增侧边栏 tab
 ## 验收状态
 
 - host mock 单元（18 项断言）：ping / 模板生成 / 列表 / 读写 / 白名单拒绝（`rm -rf /` → 403）/ 热加载 / 日志 / 快照 / 二轮热加载文本更新 / 卸载清理 / 路径穿越 404 / sidebar-ui 模板生成 —— 全部通过。

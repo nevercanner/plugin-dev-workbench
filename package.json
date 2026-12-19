@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-dev-workbench",
-  "version": "0.4.0-p4",
+  "version": "0.5.0-p5",
   "description": "插件开发工作台：better-sidebar 原生 tab —— 模板生成 / 文件读写 / 白名单命令 / 热加载 / 调试日志 / 版本快照",
   "type": "module",
   "main": "lib/index.js",
