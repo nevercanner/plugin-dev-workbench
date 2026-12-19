@@ -170,7 +170,12 @@ window.__ModuleLoader__.load({
       const doForkSidechat = async () => {
         try {
           const result = await new Promise((resolve, reject) => {
+            let settled = false
+            const timer = setTimeout(() => { if (!settled) { settled = true; reject(new Error('sidechat 服务超时（remote.sidechat 未注入）')) } }, 3000)
             const handle = ctx.inject(['remote'], (scoped) => {
+              if (settled) return
+              settled = true
+              clearTimeout(timer)
               const ns = scoped.get('remote.sidechat')
               if (!ns?.fork) { reject(new Error('sidechat 服务不可用')); return }
               ns.fork({ sessionId }).then(resolve).catch(reject)
