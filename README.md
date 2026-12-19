@@ -1,4 +1,4 @@
-> **当前状态：功能冻结于 v0.8.0-p8，P9 仅做验证闭环。**
+> **当前状态：功能冻结于 v0.8.0-p8；v0.9.x 经授权新增侧边对话集成，修复后重新冻结于最新 tag，后续只接受 bug 修复与验证补点。**
 > 不再新增功能模块，只接受 bug 修复与验证补点。
 
 # plugin-dev-workbench —— 插件开发工作台
@@ -234,15 +234,20 @@ node --check lib/index.js && node --check lib/client.js
 | 工作流 demo.yaml 4 步状态 | ✅ A | a11y 树读出 4 步全 "ok"（create/reload/exec/assert_log） |
 | 版本回滚 | ✅ A | 点回滚→确认对话框→确定→"已回滚到快照 2026-12-19T08-22-57-983Z"+回滚前快照+事件[rollback] |
 
-### B 类：环境受限验证清单（冻结）
+### B 类：环境受限验证清单
 
 | 项 | 受限原因 | 代码完成度 | 解锁后验证步骤 |
 |---|---|---|---|
 | 依赖图边渲染 | 截图管线 MODEL_DOES_NOT_SUPPORT_IMAGES（模型 xing4.1-preview 不声明 image input）；a11y 对 SVG 内部结构不可见 | depGraphSvg() 单测通过（1712B SVG 含边+箭头+marker）；lib/index.js 已构建 | 换支持 image input 的模型后 getScreenshot → 截图取证 |
 | 真实子 Agent provider | PTC 会话顶层调用 list_agents/send_message/agent_teams_status 返回 unknown tool（工具被折叠进 run_code 绑定，inherited 视图不含） | setSkillSummaryProvider(fn) 接口就位；mock provider 标注 [mock-provider]；单测验证替换契约 | 非 PTC 受限会话中顶层调用 list_agents 确认子 Agent 服务可用后 setSkillSummaryProvider(realFn) |
 | 远程市场真实 URL | 市场索引拉取未成功（"○ 拉取中或为空"）；无真实 remote URL 配置 | marketInstallPlan(name) API 就位；/market/remote/install 路由注册 | 配置真实 market index URL 后点「刷新」→ 看到条目 → 点「安装」验证 checksum 校验 |
-| 日志过滤效果 | a11y 树对 CSS 隐藏元素仍可见（display:none 元素仍在 DOM 中被 a11y 枚举） | logFilter/logLevel state + filter 逻辑在 client L100/L343；UI 控件渲染+接受输入 | 换截图或 DOM 检查（getComputedStyle display）验证过滤后条目 display:none |
-| 市场安装前确认 | client UI 未接 marketInstallPlan 预确认流程（直接调 /market/remote/install） | marketInstallPlan(name) host API 就位；返回 checksum/version/deps/composePlan | client UI 增加安装前调 marketInstallPlan → 展示确认对话框 → 用户确认后才 install |
+
+### 待办（非环境受限，代码缺口）
+
+| 项 | 缺口 | 补齐方式 |
+|---|---|---|
+| 市场安装前确认 | client UI 已接 marketInstallPlan 预确认流程（v0.9.2 补齐） | ✅ 已补齐：安装前调 GET /market/plan → 展示 checksum/依赖/compose 计划 → 用户确认后才 POST /market/remote/install |
+| 日志过滤效果验证 | a11y 树对 CSS display:none 元素仍可见（探测手段限制，非功能失败） | 换 DOM 检查（getComputedStyle display）或截图验证；过滤逻辑单测已通过 |
 
 ## 验收状态
 
@@ -254,7 +259,6 @@ node --check lib/index.js && node --check lib/client.js
 
 > 边界说明：P2 的 host 半区（事件收集、SKILL.md 生成、技能库读取、建议逻辑）已全部实现并通过隔离单测；摘要 provider 当前为 **mock**（桌面会话 SESSION_LOCKED，真实子 Agent 通道不可用——不伪造摘要）。解锁后 `setSkillSummaryProvider(realFn)` 一行接通真实子 Agent/子会话摘要。client UI（技能库视图 / 引用技能 / 改进建议区）已实现在 WorkbenchPanel 子 tab 内（未新增侧边栏体系），**未真机验证**——真机装载后需点验三入口。
 
-| 功能 | 说明 |
 | --- | --- |
 | 事件收集器 | 关键事件（创建 / 热加载 / 失败 / 回滚 / 安装卸载 / 技能生成 / 建议采纳）写入内存环形队列（500 条）+ 落盘 `D:\dsh-plugins\.skills\_events\events.jsonl`（best-effort，失败不影响主流程）；文件超 1MB 自动轮转保留最近 300 行；`POST /skills/events/clear` 显式清空（不自动） |
 | 技能库清理 | `POST /skills/clear` 显式清空技能库目录（不自动，保留 `_events`） |
@@ -329,6 +333,8 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 | 远程市场按钮+状态徽章 | 按钮 🌐(1963876) 点击 dispatched:true；状态徽章 Text「○ 拉取中或为空」(1965223) 渲染成功（**B 档**：本地 HTTP 单测通过 ≠ 真机远程成功，状态显示「拉取中」说明远程拉取未完成） |
 | 组合编排按钮+roots 输入 | 按钮 🔗(1966549) 点击 dispatched:true；Edit roots(1966741) setValue dispatched:true；编排按钮(1966742) 点击 dispatched:true（**B 档**：结果文本虚拟化不可见，仅单测+磁盘证据） |
 | 技能库/改进建议按钮 | Button(1965213)/(1965214) 真机渲染 |
+| 侧边对话按钮+UI 链路 | Button 点击 dispatched:true → host /sidechat/fork → ctx.get("sessions") 探测 → 错误消息渲染（**B 档**：UI 链路真机通过，fork 待 sessions 服务验证） |
+| useRef 运行时错误定性 | **非 better-sidebar bug**，是本地 lib/client.js 构建产物过期（源码已 import useRef）→ 重建 lib + 解除卡顿重载后消失 |
 
 **B. 仅单测通过（GUI 按钮未点或结果不可见）**
 
