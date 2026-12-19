@@ -292,45 +292,46 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 ```
 
 市场：marketList 扫描 / installMarket 安装激活（checksum 校验通过）/ checksum 不匹配 412 拒绝 / composePlan 拓扑+compose 顺序（mk-tiny 先于 mk-after）/ composePlan 循环拒绝（compose 边成环返回环路径）/ composePlan 缺失提示 / dedupeEvents 去重 / mergeSkillDoc 新建+二次合并不破坏 frontmatter / finalizeSkillSession 显式触发+provider 契约 / setSkillSummaryProvider 替换契约（真实摘要入正文）。P2 回归 6 项同跑全绿。
-### 验收状态（v0.4.0-p3）—— 三档定格
+### 验收状态（v0.7.0-p7）—— 三档定格
 
 **A. 真机通过（GUI 点击见证）**
 
 | 项 | 证据 |
 |---|---|
-| 本地库列表 | 5 插件状态可见（lib-core/lib-feature-a/lib-feature-b ●已装、lib-bad-cycle-a/b ○可用）+ 安装/重装按钮 |
-| 重装 lib-core | 21:54:08 真机点击：4 文件落盘 + 版本快照 + 转译 + 热加载成功 + library_installed 事件（空目录 bug 修复后 roundtrip 通） |
+| 本地库列表 | 5 插件状态可见 + 安装/重装按钮 |
+| 重装 lib-core | 真机点击：4 文件落盘 + 版本快照 + 转译 + 热加载成功 |
 | 禁用→启用无重复注册 | tab 单次并列，无 already registered |
-| client UI 三入口渲染 | 📚 技能库（空态正常）/ 💡 改进建议（暂无建议）/ 「引用技能」按钮 |
-| 依赖图节点列表 | Kahn 分层节点 lib-core / lib-feature-a / lib-feature-b / lib-bad-cycle-a/b 真机可见（**边渲染仅单测**：SVG 含 <svg> 与 marker，GUI 侧未验证有向边像素级渲染） |
-| 市场安装 | 单测闭环：mk-tiny checksum 校验通过 → 安装激活；坏 checksum 412 拒绝（**真机未点**，窗口被独立任务占用） |
+| client UI 三入口渲染 | 📚 技能库 / 💡 改进建议 / 「引用技能」按钮 |
+| 依赖图节点列表 | Kahn 分层节点真机可见（**边渲染仅单测**：SVG 含 <svg> 与 marker，GUI 侧未验证有向边像素级渲染） |
+| 远程市场按钮+状态徽章 | 按钮 🌐(1963876) 点击 dispatched:true；状态徽章 Text「○ 拉取中或为空」(1965223) 渲染成功（**B 档**：本地 HTTP 单测通过 ≠ 真机远程成功，状态显示「拉取中」说明远程拉取未完成） |
+| 组合编排按钮+roots 输入 | 按钮 🔗(1966549) 点击 dispatched:true；Edit roots(1966741) setValue dispatched:true；编排按钮(1966742) 点击 dispatched:true（**B 档**：结果文本虚拟化不可见，仅单测+磁盘证据） |
+| 技能库/改进建议按钮 | Button(1965213)/(1965214) 真机渲染 |
 
-**B. 仅单测通过（GUI 按钮未点）**
+**B. 仅单测通过（GUI 按钮未点或结果不可见）**
 
-| 项 | 单测证据 | 未点原因 |
+| 项 | 单测证据 | 未点/不可见原因 |
 |---|---|---|
-| 市场安装闭环 | checksum 412 拒绝 + 拓扑 409 拒绝 + 安装激活（16 项单测） | 窗口被用户独立任务占用 |
-| compose 编排 | 顺序正确 / 环拒绝 / 缺失提示（16 项单测） | 同上（host 逻辑无 GUI 入口待接） |
-
-| 项 | 单测证据 | 未点原因 |
-|---|---|---|
-| 工作流 demo.yaml | 隔离单测 4 步全 ok（create/reload/exec v24.20.0/assert_log matched），fail-early 失败即停 | 窗口被并行会话占用 |
-| 版本回滚 | 隔离单测：回滚前自动快照 + 覆盖正确，.versions/lib-core 快照时间线 16 条 | 同上 |
+| 市场安装闭环 | checksum 412 拒绝 + 拓扑 409 拒绝 + 安装激活（21 项单测） | 真机远程拉取未完成，状态显示「拉取中或为空」 |
+| compose 编排结果 | 顺序正确 / 环拒绝 / 缺失提示（21 项单测） | 结果文本在虚拟化滚动容器，a11y 短 Text 不可见 |
+| 工作流 demo.yaml | 隔离单测 4 步全 ok，fail-early 失败即停 | 窗口被并行会话占用 |
+| 版本回滚 | 隔离单测：回滚前自动快照 + 覆盖正确 | 同上 |
 | 日志过滤 | 隔离单测：级别+关键词双通道过滤 | 同上 |
+| 远程市场端到端 | 本地 HTTP 服务真实拉取 index.json + sha256 校验 + 安装激活（P7-1 单测） | 无真实远程 URL 可用 |
+| composeRuntime 事件契约 | emit→on 投递 / disposer 停止 / unregister 清理（P7-2 单测） | 无 GUI 入口 |
+| 经验合并冲突检测 | detectConflicts 同时间戳+类型+内容重复标记 conflict:true（P7-3 单测） | 无 GUI 入口 |
+| CI/CD 失败即停+自愈上限 | ciCdLoop fail-stop / startHealWatch disposer（P7-4/P7-5 单测） | 无 GUI 入口 |
 
 **C. 未验 / mock**
 
-- 远程市场 URL：网络未验（接口已留，远程安装显式 502，不静默失败）。
-- 子 Agent 通道：本会话无子 Agent 工具（list_agents/send_message 均不可用），真实摘要 provider 保持 [mock-provider] 标注，setSkillSummaryProvider(realFn) 接口就位——通道可用时一行替换，不绕开隔离直调模型。
-
-- 真实子 Agent provider：无子 Agent 通道，保持 [mock-provider] 标注，setSkillSummaryProvider(realFn) 接口就位（不直调模型）。
+- 远程市场真实 URL：网络未验（接口已留，远程安装显式 502，不静默失败）。
+- 子 Agent 通道：本会话无子 Agent 工具，真实摘要 provider 保持 [mock-provider] 标注，setSkillSummaryProvider(realFn) 接口就位——通道可用时一行替换，不绕开隔离直调模型。
 - 无 remote 未 push（本地 tag 即可，不阻塞）。
 
-**未竟项（补点清单——独占窗口后按序点，不阻塞 v0.4.0-p3）**
+**未竟项（补点清单——独占窗口后按序点，不阻塞 v0.7.0-p7）**
 
-client 代码与 host API 均已在 v0.3.0-p2 产物（lib/client.js 26143B 含工作流/回滚/日志过滤视图；lib/index.js 44013B 含 workflowExec/rollbackTo/versionsOf）——是「按钮没点」，不是「代码没写」。补点步骤：
-1. 开右侧栏 → 点「插件开发」tab → 主面板点「⚙️ 工作流」
-2. 选 demo.yaml → 点运行 → 读 4 步状态（create/reload/exec/assert_log 均 ok）
-3. 点「🕘 版本回滚」→ 选 lib-core → 读快照时间线 → 点回滚 → 确认回滚前自动再打一条快照
-4. 回主面板 → 日志过滤行：级别选 error + 关键词「热加载」各过滤一次
-5. （P3）市场子视图：mk-tiny 安装 → 状态 ●已装；compose 计划查看（依赖图边渲染真机证据）
+1. 开右侧栏 → 点「插件开发」tab → 主面板点「⚙️ 工作流」→ 选 demo.yaml → 点运行 → 读 4 步状态
+2. 点「🕘 版本回滚」→ 选 lib-core → 读快照时间线 → 点回滚 → 确认回滚前自动再打一条快照
+3. 回主面板 → 日志过滤行：级别选 error + 关键词「热加载」各过滤一次
+4. 依赖图边渲染：截图或坐标点击后截图验证有向边像素级渲染
+5. 远程市场真实 URL 端到端：至少跑通一次真实远程安装
+6. 真实子 Agent provider：探测通道，可用则替换 mock
