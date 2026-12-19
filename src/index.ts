@@ -701,20 +701,10 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
         if (part === '/market/plan') return send(200, marketInstallPlan(body?.name ?? ''))
         if (part === '/skills/merge-v3') return send(200, mergeSkillDocV3(body?.name ?? '', body?.description ?? '', body?.tags ?? [], body?.events ?? []))
         if (part === '/heal/record') return send(200, recordHealEvent(body?.plugin ?? '', body?.attempt ?? 0, body?.ok ?? false, body?.detail ?? ''))
-  if (part === '/sidechat/fork') {
-    const sidechat = ctx.get('sidechat') as { fork?: (req: { sessionId: string }) => Promise<{ sessionId: string }> } | undefined
-    if (!sidechat?.fork) return send(502, { ok: false, error: { code: 'E_NO_SIDCHAT', message: 'sidechat service not available' } })
-    try {
-      const childId = await sidechat.fork({})
-      return send(200, { ok: true, id: childId, title: '侧边对话' })
-    } catch (err) {
-      return send(502, { ok: false, error: { code: 'E_FORK_FAIL', message: String(err?.message ?? err) } })
-    }
+    return send(404, { ok: false, error: { code: 'E_404', message: 'no such post route: ' + part } })
   }
-  return send(404, { ok: false, error: { code: 'E_404', message: 'no such post route: ' + part } })
-      }
-      return send(405, { ok: false, error: { code: 'E_405', message: 'method not allowed' } })
-    } catch (err) { return fail(err) }
+  return send(405, { ok: false, error: { code: 'E_405', message: 'method not allowed' } })
+} catch (err) { return fail(err) }
   }
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix', path: API_PREFIX, handler: dispatch,
