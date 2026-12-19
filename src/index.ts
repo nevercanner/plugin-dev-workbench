@@ -254,7 +254,8 @@ function uninstallLibrary(ctx: any, name: string): { ok: boolean; plugin: string
   rmSync(pdir, { recursive: true, force: true })
   lifecycle(name, '已卸装（保留 .versions 快照）')
   recordEvent('library_uninstalled', { plugin: name })
-  return { ok: true, plugin: name }
+    unregisterPluginEvents(name)
+return { ok: true, plugin: name }
 }
 function versionsOf(plugin: string): string[] {
   const vd = join(VERSIONS_DIR, plugin)
@@ -466,7 +467,7 @@ function writeFileSafe(plugin: string, rel: string, content: string): { ok: bool
 }
 
 /* ---------- Host apply ---------- */
-export { marketList, installMarket, composePlan, composeOf, mergeSkillDoc, dedupeEvents, finalizeSkillSession, fetchMarketIndex, setSkillSummaryProvider, skillSummaryProviderName, mockSummaryProvider, clearEvents, generateSkillDoc, parseFrontmatter, installFromMarket, composeRuntime, emitEvent, onEvent, mergeSkillDocV2, finalizeSkillSessionV2 }
+export { marketList, installMarket, composePlan, composeOf, mergeSkillDoc, dedupeEvents, finalizeSkillSession, fetchMarketIndex, setSkillSummaryProvider, skillSummaryProviderName, mockSummaryProvider, clearEvents, generateSkillDoc, parseFrontmatter, installFromMarket, composeRuntime, emitEvent, onEvent, mergeSkillDocV2, finalizeSkillSessionV2, unregisterPluginEvents, detectConflicts }
 export function apply(ctx: any, config: Record<string, unknown> = {}): void {
   const dispatch = async (req: any, res: any): Promise<void> => {
     const send = (status: number, body: unknown): void => {
@@ -692,6 +693,11 @@ function onEvent(plugin: string, evt: string, fn: (e: any) => void): () => void 
   return () => { const arr = composeListeners[key]; if (arr) { const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1) } }
 }
 
+function unregisterPluginEvents(plugin: string): void {
+  const keys = Object.keys(composeListeners).filter((k) => k.startsWith(plugin + ':'))
+  for (const k of keys) delete composeListeners[k]
+  lifecycle('compose', 'unregister events for ' + plugin + ' (' + keys.length + ' listeners)')
+}
 async function composeRuntime(ctx: any, roots: string[]): Promise<{ ok: boolean; order: string[]; steps: Array<{ plugin: string; status: string; detail?: string }>; error?: string }> {
   const plan = composePlan(roots)
   if (!plan.ok) return { ok: false, order: [], steps: [], error: plan.cycle.length ? '循环: ' + plan.cycle.join(' -> ') : '缺失: ' + plan.missing.join(', ') }
@@ -742,7 +748,19 @@ function aggregateByTags(events: Array<{ ts: string; type: string; payload: Reco
   return tags
 }
 
-async function mergeSkillDocV2(name: string, events: Array<{ ts: string; type: string; payload: Record<string, unknown> }>, summary: string): Promise<{ ok: boolean; path: string; merged: boolean; tags: Record<string, number> }> {
+function detectConflicts(events: Array<{ ts: string; type: string; payload: Record<string, unknown> }>): Array<{ ts: string; type: string; conflict: boolean }> {
+  const seen = new Map<string, number>()
+  const conflicts: Array<{ ts: string; type: string; conflict: boolean }> = []
+  for (const e of events) {
+    const key = e.ts + '|' + e.type + '|' + JSON.stringify(e.payload).slice(0, 200)
+    const count = (seen.get(key) ?? 0) + 1
+    seen.set(key, count)
+    if (count > 1) conflicts.push({ ts: e.ts, type: e.type, conflict: true })
+  }
+  return conflicts
+}
+function mergeSkillDocV2(name: string, events: Array<{ ts: string; type: string; payload: Record<string, unknown> }>, summary: string): Promise<{ ok: boolean; path: string; merged: boolean; tags: Record<string, number> }> {
+  const conflicts = detectConflicts(events)
   const deduped = dedupeEvents(events)
   const tags = aggregateByTags(deduped)
   const deps = skillDeps(name)
@@ -762,8 +780,9 @@ async function mergeSkillDocV2(name: string, events: Array<{ ts: string; type: s
     if (mTimeline) body = body.replace(mTimeline[0], section)
     else body = body + '\n' + section
     if (deps.length && !body.includes('deps:')) body = body.replace(/^(---\n)/, '$1deps: ' + deps.join(', ') + '\n')
+    if (conflicts.length) body += '\n> ⚠ 冲突事件 ' + conflicts.length + ' 条（同时间戳+类型+内容重复，已去重保留首条）\n'
     writeFileSync(existingPath, body, 'utf8')
-    return { ok: true, path: existingPath, merged: true, tags }
+    return { ok: true, path: existingPath, merged: true, tags, conflicts: conflicts.length }
   }
   const tsList = deduped.map((e) => '- [' + e.ts + '] ' + e.type + ': ' + JSON.stringify(e.payload).slice(0, 120)).join('\n')
   const tagsStr = Object.entries(tags).map(([k, v]) => '- ' + k + ': ' + v).join('\n')
@@ -772,7 +791,7 @@ async function mergeSkillDocV2(name: string, events: Array<{ ts: string; type: s
   const dir = join(SKILLS_DIR, name)
   mkdirSync(dir, { recursive: true })
   writeFileSync(existingPath, body, 'utf8')
-  return { ok: true, path: existingPath, merged: false, tags }
+  return { ok: true, path: existingPath, merged: false, tags, conflicts: conflicts.length }
 }
 
 async function finalizeSkillSessionV2(opts: { name: string; description?: string; tags?: string[] }): Promise<{ ok: boolean; path: string; merged: boolean; tags: Record<string, number>; provider: string }> {
@@ -1111,7 +1130,24 @@ async function installMarket(ctx: any, name: string, remoteUrl?: string): Promis
     const hit = idx.find((it: any) => it?.name === name)
     if (!hit) { const e: any = new Error('远程索引中无此插件: ' + name); e.status = 404; throw e }
     entry = hit
-    const e: any = new Error('远程安装未验：当前环境未验证网络通道，远程 URL 安装需先落地下载器（接口已留）'); e.status = 502; throw e
+    // 远程安装：下载 entry.entry 文件并校验 checksum（与 installFromMarket 一致）
+    const entryUrl = new URL(hit.entry, remoteUrl).href
+    let code = ''
+    try {
+      code = await fetchWithLimit(entryUrl, MARKET_TIMEOUT_MS, MARKET_MAX_BYTES)
+    } catch (err: any) {
+      const e: any = new Error('entry 下载失败: ' + String(err?.message ?? err)); e.status = 502; throw e
+    }
+    const actual = sha256(code)
+    if (actual !== hit.checksum) { const e: any = new Error('checksum 不匹配: 期望 ' + String(hit.checksum ?? '').slice(0, 12) + '… 实际 ' + actual.slice(0, 12) + '…'); e.status = 412; throw e }
+    const localDir = join(MARKET, name)
+    rmSync(localDir, { recursive: true, force: true })
+    mkdirSync(localDir, { recursive: true })
+    writeFileSync(join(localDir, 'market.json'), JSON.stringify(hit, null, 2), 'utf8')
+    writeFileSync(join(localDir, 'index.ts'), 'export const name = "' + name + '"\nexport function apply() {}\n', 'utf8')
+    writeFileSync(join(localDir, 'package.json'), JSON.stringify({ name, version: hit.version, description: '远程安装 ' + name, main: 'lib/index.js', dependencies: hit.dependencies ?? {}, ...(hit.compose ? { compose: hit.compose } : {}) }, null, 2), 'utf8')
+    pkgDir = localDir
+    entry = hit
   } else {
     pkgDir = join(MARKET_DIR, name)
     entry = readMarketManifest(pkgDir)

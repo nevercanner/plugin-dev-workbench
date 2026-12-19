@@ -1,3 +1,4 @@
+// [adopted sug-fail-t1] 插件 t1 连续 2 次失败，建议回滚到最近快照后检查 stripTs 转译兼容性
 /**
  * __PLUGIN_NAME__ — minimal DSH host plugin（由 plugin-dev-workbench 模板生成）。
  * 装载方式：工作台热加载 → 转译 → ctx.isolate 子上下文。

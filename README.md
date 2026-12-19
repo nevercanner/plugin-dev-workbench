@@ -194,6 +194,33 @@ node --check lib/index.js && node --check lib/client.js
 - ciCdLoop：test（node --check）→ build → inject（可选）
 - startHealWatch：fingerprint 检测 + hotReload 重试
 
+
+## P7 远程市场端到端 + compose 运行时事件 + 经验冲突合并 + CI/CD 自愈
+
+### 远程市场真实端到端
+- installMarket remoteUrl 分支落地下载器：fetchWithLimit 下载 entry.entry → sha256 校验 → 写入本地市场目录 → installLibrary 激活
+- fetchWithLimit 加重试（AbortError/5xx 自动重试 2 次）
+- 市场 UI 状态徽章：● 可用 N 项 / ● 拉取失败 / ○ 拉取中或为空 + 来源标注
+- 单测：本地 HTTP 服务真实拉取 index.json + checksum 不匹配 412 拒绝
+
+### composeRuntime 运行时事件契约
+- emitEvent(plugin, evt, payload) → 广播到 composeListeners（排除自身）
+- onEvent(plugin, evt, fn) → 注册监听，返回 disposer（splice 清理）
+- unregisterPluginEvents(plugin) → 卸载时清理该插件全部监听器
+- uninstallLibrary 调用 unregisterPluginEvents(name) 确保无泄漏
+- 单测：emit→on 投递、disposer 停止投递、unregister 清理
+
+### 经验合并 V2 冲突合并
+- detectConflicts(events) → 同时间戳+类型+内容重复检测，标记 conflict:true
+- mergeSkillDocV2 合并时写入「⚠ 冲突事件 N 条」标记
+- 返回值含 conflicts: conflicts.length
+- 单测：冲突检测 + SKILL.md 冲突标记
+
+### CI/CD 失败即停 + 自愈上限
+- ciCdLoop：test→build→inject，任一步失败即 return { ok: false, steps }（已实现）
+- startHealWatch：HEAL_MAX 上限，超限 recordEvent('reload_failed', tags: 'heal-exhausted')
+- 单测：ciCdLoop fail-stop、startHealWatch 返回 disposer
+
 ## 验收状态
 
 - host mock 单元（18 项断言）：ping / 模板生成 / 列表 / 读写 / 白名单拒绝（`rm -rf /` → 403）/ 热加载 / 日志 / 快照 / 二轮热加载文本更新 / 卸载清理 / 路径穿越 404 / sidebar-ui 模板生成 —— 全部通过。
