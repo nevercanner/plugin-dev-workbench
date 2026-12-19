@@ -221,3 +221,28 @@ test("fetchMarketIndex 无 URL 返回 none", async () => {
 test("composePlan 存在且为函数", () => {
   assert.equal(typeof lib.composePlan, "function")
 })
+
+
+test("scanPluginCaps + routeByCaps 路由", () => {
+  const ws = join("D:/dsh-plugins/workspaces/cap-test")
+  fs.mkdirSync(join(ws, ".skills", "cap-test"), { recursive: true })
+  fs.writeFileSync(join(ws, ".skills", "cap-test", "SKILL.md"),
+    "---\nname: cap-test\ndescription: 能力路由测试\ncapabilities: [market, compose]\ntags: []\ncreated: 2026-12-19\n---\n# 能力路由\n", "utf8")
+  const caps = lib.scanPluginCaps("cap-test")
+  assert.ok(caps.capabilities.includes("market"))
+  assert.ok(caps.capabilities.includes("compose"))
+  const r = lib.routeByCaps("cap-test", "market")
+  assert.ok(r.ok)
+  const r2 = lib.routeByCaps("cap-test", "workflow")
+  assert.ok(!r2.ok)
+  assert.ok(r2.error.includes("未声明能力"))
+  fs.rmSync(ws, { recursive: true, force: true })
+})
+
+test("ciCdLoop test+build 通过", async () => {
+  const r = await lib.ciCdLoop(ctx)
+  assert.ok(r.ok)
+  assert.ok(r.steps.length >= 2)
+  assert.ok(r.steps[0].ok, "test step ok")
+  assert.ok(r.steps[1].ok, "build step ok")
+})

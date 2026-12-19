@@ -182,6 +182,18 @@ node --check lib/index.js && node --check lib/client.js
 - 组合编排视图（🔗 组合编排）：输入 roots → 按拓扑 + compose 声明顺序编排 → 逐步状态
 - 经验合并视图（📝 经验合并）：输入技能名 → 去重 + 标签聚合 + 追加经验段 → provider 名展示
 - 全部在 WorkbenchPanel 内子 tab，不新增侧边栏 tab
+
+### P6: SKILL.md 路由 + CI/CD + 热重载自愈
+
+- `GET /plugin-dev/api/caps?plugin=X` — 扫描插件 SKILL.md frontmatter capabilities 字段
+- `GET /plugin-dev/api/route?plugin=X&action=Y` — 能力路由检查（未声明能力则拒绝）
+- `POST /plugin-dev/api/ci-cd` — CI/CD 最小闭环：test → build → inject
+- `POST /plugin-dev/api/heal` — 热重载自愈监听（watch lib/ 变化，失败重试 3 次）
+- scanPluginCaps：从 SKILL.md frontmatter 读取 capabilities 列表
+- routeByCaps：检查插件是否声明了指定能力
+- ciCdLoop：test（node --check）→ build → inject（可选）
+- startHealWatch：fingerprint 检测 + hotReload 重试
+
 ## 验收状态
 
 - host mock 单元（18 项断言）：ping / 模板生成 / 列表 / 读写 / 白名单拒绝（`rm -rf /` → 403）/ 热加载 / 日志 / 快照 / 二轮热加载文本更新 / 卸载清理 / 路径穿越 404 / sidebar-ui 模板生成 —— 全部通过。
