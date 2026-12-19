@@ -31,6 +31,11 @@
 | 热加载 | 快照 → stripTs 编译 → `import(url?t=ts)` 绕缓存 → `ctx.isolate()` 子上下文 apply → 卸载旧 fiber 后 disposer 已确认执行 |
 | 日志面板 | 捕获目标插件 console 五级输出 + 生命周期事件，环形 500 条；面板日志区按级别着色、模板/失败过滤、导出 JSONL |
 | 版本快照 | 每次热加载前自动备份到 `workspaces\\.versions\\<plugin>\\<timestamp>\\` |
+| 本地库 | `D:\dsh-plugins\library\` 插件库一键安装（依赖拓扑排序复制 + 热加载激活），卸载只清工作区文件、`.versions` 快照保留 |
+| 依赖图 | Kahn 分层 SVG：独立包在左、依赖在右；成环节点也会渲染（安装时被 409 拒绝并提示环路径） |
+| 工作流 | `D:\dsh-plugins\workflows\*.yaml`（js-yaml 子集手写解析器）：create / reload / exec / assert_log 逐步执行，失败即停，步骤状态着色 |
+| 版本回滚 | 面板选插件 → 快照时间线 → 一键回滚（先快照当前再覆盖） |
+| 日志过滤 | 级别（info/warn/error/…）+ 模板名/失败关键词过滤，导出 JSONL |
 
 ## 工作台 UI
 
@@ -143,3 +148,4 @@ node --check lib/index.js && node --check lib/client.js
 
 - host mock 单元（18 项断言）：ping / 模板生成 / 列表 / 读写 / 白名单拒绝（`rm -rf /` → 403）/ 热加载 / 日志 / 快照 / 二轮热加载文本更新 / 卸载清理 / 路径穿越 404 / sidebar-ui 模板生成 —— 全部通过。
 - 真机：注入后 `/plugin-dev/api/*` 未授权返回 401（非 404）证明 host 前缀路由已注册；`settings.section` occupant `{id:"plugin-dev-workbench", order:999, active:true}` 证明 client apply 完整执行；右侧栏 tab 列表与内置 tab 并列出现「插件开发」（tab id `plugin-dev:workbench`）。
+- P1（v0.2.0-p1）：库扫描 5 插件、拓扑排序 `lib-core → lib-feature-a/b`、成环 `lib-bad-cycle-a ↔ lib-bad-cycle-b` 安装 409 拒绝、卸载后 `.versions` 保留、SVG 依赖图渲染、工作流 demo/fail-early 逐步状态与失败即停、回滚（先快照再覆盖）、client 库/工作流/回滚/日志过滤 UI 全部就绪。

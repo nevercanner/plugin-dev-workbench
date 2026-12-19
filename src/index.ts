@@ -217,7 +217,7 @@ function listLibrary(): Array<Record<string, unknown>> {
     return { name: d, description: m?.description ?? '', version: m?.version ?? '0.0.0', dependencies: deps, installed: existsSync(join(WORKSPACE, d)) }
   })
 }
-function installLibrary(ctx: any, name: string): { ok: boolean; plugin: string; files: string[]; deps: string[] } {
+async function installLibrary(ctx: any, name: string): Promise<{ ok: boolean; plugin: string; files: string[]; deps: string[]; activated: boolean }> {
   if (!NAME_RE.test(String(name ?? ''))) { const e: any = new Error('非法插件名'); e.status = 400; throw e }
   const src = join(LIBRARY, name)
   if (!existsSync(src) || !statSync(src).isDirectory()) { const e: any = new Error('库中无此插件: ' + name); e.status = 404; throw e }
@@ -237,8 +237,10 @@ function installLibrary(ctx: any, name: string): { ok: boolean; plugin: string; 
     else copyFileSync(sp, join(dest, ent))
   }
   snapshot(name)
-  lifecycle(name, '已从库安装' + (deps.length ? '（依赖 ' + deps.join(',') + '）' : '（无依赖）'))
-  return { ok: true, plugin: name, files: treeOf(name), deps }
+  let activated = false
+  try { if (existsSync(join(dest, 'index.ts')) || existsSync(join(dest, 'lib', 'index.js'))) { await hotReload(ctx, name); activated = true } } catch (err) { lifecycle(name, '安装完成但热加载失败: ' + String(err?.message ?? err)) }
+  lifecycle(name, '已从库安装' + (deps.length ? '（依赖 ' + deps.join(',') + '）' : '（无依赖）') + (activated ? ' 并已激活' : ''))
+  return { ok: true, plugin: name, files: treeOf(name), deps, activated }
 }
 function uninstallLibrary(ctx: any, name: string): { ok: boolean; plugin: string } {
   const { pdir } = lockPluginRel(name, null)
@@ -324,6 +326,7 @@ function depGraphSvg(plugins: string[]): string {
   const q = nodes.filter(n => indeg.get(n) === 0); const order: string[] = []
   const seen = new Set(q)
   while (q.length) { const u = q.shift()!; order.push(u); for (const v of adj.get(u)!) { if (!seen.has(v)) { indeg.set(v, indeg.get(v)! - 1); if (indeg.get(v) === 0) { seen.add(v); q.push(v) } } } }
+  for (const n of nodes) { if (!order.includes(n)) order.push(n) }
   const depth = new Map<string, number>()
   for (const n of order) { const srcs = nodes.filter(x => (depsM.get(x) ?? []).includes(n)); depth.set(n, srcs.length ? Math.max(...srcs.map(s => (depth.get(s) ?? 0) + 1)) : 0) }
   const byLayer = new Map<number, string[]>()
@@ -508,7 +511,7 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
         if (part === '/plugins/reload') { const r = await hotReload(ctx, body?.plugin); return send(200, r) }
         if (part === '/plugins/unload') { const r = await unloadPlugin(ctx, body?.plugin); return send(200, { ok: r }) }
         if (part === '/plugins/snapshot') { const r = snapshot(body?.plugin); return send(200, { ok: !!r, path: r }) }
-        if (part === '/library/install') { const r = installLibrary(ctx, body?.name); return send(200, r) }
+        if (part === '/library/install') { const r = await installLibrary(ctx, body?.name); return send(200, r) }
         if (part === '/library/uninstall') { const r = uninstallLibrary(ctx, body?.name); return send(200, r) }
         if (part === '/rollback') { const r = rollbackTo(body?.plugin, body?.stamp); return send(200, r) }
         if (part === '/workflow') { const r = await workflowExec(ctx, body?.file); return send(200, r) }
