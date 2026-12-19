@@ -11,7 +11,7 @@
  * 本文件是 src 源（TypeScript）。构建脚本 scripts/build.mjs 会擦除类型注解后
  * 输出到 lib/index.js（运行时直接装载的 ESM 产物）。逻辑与事务保持与基线一致。
  */
-import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync, rmSync, copyFileSync, cpSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync, rmSync, copyFileSync, cpSync } from 'node:fs'
 import { join, resolve, sep, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
@@ -67,6 +67,7 @@ function snapshot(plugin: string): string | null {
       else copyFileSync(srcp, join(dest, ent))
     }
     lifecycle(plugin, '版本快照 -> ' + relative(WORKSPACE, dest).split(sep).join('/'))
+    recordEvent('snapshot_created', { plugin, dir: dest })
     return relative(WORKSPACE, dest).split(sep).join('/')
   } catch (err: any) {
     lifecycle(plugin, '快照失败: ' + String(err?.message ?? err))
@@ -134,11 +135,13 @@ async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown>
   try {
     await apply(child, cfg)
     lifecycle(plugin, '热加载成功')
+    recordEvent('hot_reload', { plugin })
   } catch (err: any) {
     for (const level of Object.keys(original)) (console as any)[level] = original[level]
     try { child.dispose() } catch {}
     const e: any = new Error('加载失败: ' + String(err?.message ?? err)); e.status = 500
     lifecycle(plugin, '加载失败: ' + String(err?.message ?? err))
+    recordEvent('reload_failed', { plugin, error: String(err?.message ?? err).slice(0, 200) })
     throw e
   }
   loaded.set(plugin, { child, consoleOff: () => { for (const l of Object.keys(original)) (console as any)[l] = original[l] }, moduleUrl })
@@ -240,6 +243,7 @@ async function installLibrary(ctx: any, name: string): Promise<{ ok: boolean; pl
   let activated = false
   try { if (existsSync(join(dest, 'index.ts')) || existsSync(join(dest, 'lib', 'index.js'))) { await hotReload(ctx, name); activated = true } } catch (err) { lifecycle(name, '安装完成但热加载失败: ' + String(err?.message ?? err)) }
   lifecycle(name, '已从库安装' + (deps.length ? '（依赖 ' + deps.join(',') + '）' : '（无依赖）') + (activated ? ' 并已激活' : ''))
+    recordEvent('library_installed', { plugin: name, deps: deps.join(',') })
   return { ok: true, plugin: name, files: treeOf(name), deps, activated }
 }
 function uninstallLibrary(ctx: any, name: string): { ok: boolean; plugin: string } {
@@ -251,6 +255,7 @@ function uninstallLibrary(ctx: any, name: string): { ok: boolean; plugin: string
     rmSync(join(pdir, ent), { recursive: true, force: true })
   }
   lifecycle(name, '已卸装（保留 .versions 快照）')
+  recordEvent('library_uninstalled', { plugin: name })
   return { ok: true, plugin: name }
 }
 function versionsOf(plugin: string): string[] {
@@ -273,6 +278,7 @@ function rollbackTo(plugin: string, stamp: string): { ok: boolean; plugin: strin
     else copyFileSync(sp, join(pdir, ent))
   }
   lifecycle(plugin, '已回滚到快照 ' + stamp)
+    recordEvent('rollback', { plugin, stamp })
   return { ok: true, plugin, stamp }
 }
 async function workflowExec(ctx: any, file: string): Promise<{ ok: boolean; name: string; steps: Array<Record<string, unknown>> }> {
@@ -364,13 +370,14 @@ function listTemplates(): string[] {
   if (!existsSync(TEMPLATES)) return []
   return readdirSync(TEMPLATES).filter(d => { try { return statSync(join(TEMPLATES, d)).isDirectory() } catch (err) { return false } })
 }
-function createPlugin(plugin: string, template: string): { ok: boolean; plugin: string; files: string[] } {
+function createPlugin(plugin: string, template: string, skills?: string[]): { ok: boolean; plugin: string; files: string[] } {
   const tpl = String(template ?? 'minimal')
   if (!NAME_RE.test(plugin) || !listTemplates().includes(tpl)) { const e: any = new Error('非法插件名或模板'); e.status = 400; throw e }
   const dest = lock(plugin)
   if (existsSync(dest)) { const e: any = new Error('插件已存在'); e.status = 409; throw e }
   mkdirSync(dest, { recursive: true })
   const srcTpl = join(TEMPLATES, tpl)
+  const skillCtx: string[] = []
   const walk = (cur: string, rel: string): void => {
     for (const ent of readdirSync(cur)) {
       const sp = join(cur, ent)
@@ -384,7 +391,25 @@ function createPlugin(plugin: string, template: string): { ok: boolean; plugin: 
     }
   }
   walk(srcTpl, '')
-  lifecycle(plugin, '已生成（模板 ' + tpl + '）')
+  // P2：引用技能 → 技能正文作为上下文注入 index.ts 头部注释（不破坏代码）
+  const wanted = Array.isArray(skills) ? skills.map((s) => String(s).trim()).filter(Boolean) : []
+  if (wanted.length) {
+    const idxFile = join(dest, 'index.ts')
+    if (existsSync(idxFile)) {
+      const skillBlocks = wanted.map((s) => {
+        const skillPath = join(SKILLS_DIR, s, 'SKILL.md')
+        if (!existsSync(skillPath)) return '// [技能引用] ' + s + '（技能不存在，已跳过）'
+        const body = readFileSync(skillPath, 'utf8').trim()
+        const head = body.split('\n').slice(0, 40).join('\n')
+        return '// [技能引用] ' + s + '\n// ' + head.split('\n').join('\n// ')
+      })
+      const prev = readFileSync(idxFile, 'utf8')
+      writeFileSync(idxFile, '/* 引用技能：' + wanted.join(', ') + ' */\n' + skillBlocks.join('\n') + '\n' + prev, 'utf8')
+      skillCtx.push(...wanted)
+    }
+  }
+  lifecycle(plugin, '已生成（模板 ' + tpl + '）' + (skillCtx.length ? '，引用技能 ' + skillCtx.join(', ') : ''))
+  recordEvent('plugin_created', { plugin, template: tpl, skills: skillCtx })
   return { ok: true, plugin, files: treeOf(plugin) }
 }
 function treeOf(plugin: string): string[] {
@@ -493,11 +518,21 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
           return send(200, { ok: true, files: readdirSync(WORKFLOWS).filter((f) => /\.(ya?ml)$/.test(f)).sort() })
         }
 
+        if (part === '/skills') return send(200, { ok: true, skills: scanSkillLibrary() })
+        if (part === '/skills/events') return send(200, { ok: true, events: events.slice() })
+        if (part === '/suggestions') return send(200, { ok: true, suggestions: analyzeSuggestions() })
+        if (part.startsWith('/skills/')) {
+          const skillName = decodeURIComponent(part.slice('/skills/'.length))
+          const skillPath = join(SKILLS_DIR, skillName, 'SKILL.md')
+          if (!existsSync(skillPath)) return send(404, { ok: false, error: { code: 'E_404', message: '技能不存在: ' + skillName } })
+          return send(200, { ok: true, name: skillName, preview: readFileSync(skillPath, 'utf8').slice(0, 4000) })
+        }
+
         return send(404, { ok: false, error: { code: 'E_404', message: 'no such get route: ' + part } })
       }
       if (method === 'POST') {
         const body: any = safeJsonParse(await readBody(req))
-        if (part === '/plugins/create') return send(200, createPlugin(body?.name, body?.template))
+        if (part === '/plugins/create') return send(200, createPlugin(body?.name, body?.template, body?.skills))
         if (part === '/plugins/delete') {
           const plugin = body?.name
           const { pdir } = lockPluginRel(plugin, null)
@@ -516,6 +551,14 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
         if (part === '/rollback') { const r = rollbackTo(body?.plugin, body?.stamp); return send(200, r) }
         if (part === '/workflow') { const r = await workflowExec(ctx, body?.file); return send(200, r) }
 
+        if (part === '/skills/events') return send(200, recordEvent(body?.type ?? 'manual', body?.payload ?? {}))
+        if (part === '/skills/events/clear') return send(200, clearEvents())
+        if (part === '/skills/clear') return send(200, clearSkills())
+        if (part === '/skills/generate') return send(200, await generateSkillDoc(body ?? {}))
+        if (part === '/skills/provider') return send(200, { ok: true, provider: skillSummaryProviderName(), mock: skillSummaryProviderName() === 'mock' })
+        if (part === '/suggestions') return send(200, analyzeSuggestions())
+        if (part === '/suggestions/adopt') return send(200, adoptSuggestion(body?.id ?? ''))
+        if (part === '/suggestions/ignore') return send(200, ignoreSuggestion(body?.id ?? ''))
         return send(404, { ok: false, error: { code: 'E_404', message: 'no such post route: ' + part } })
       }
       return send(405, { ok: false, error: { code: 'E_405', message: 'method not allowed' } })
@@ -546,3 +589,288 @@ function safeJsonParse(raw: string): unknown { try { return JSON.parse(raw || '{
 /* ---------- 轻量类型（构建脚本擦除，仅 IDE 提示） ---------- */
 interface LogEntry { ts: string; level: string; source: string; message: string }
 interface LoadedRecord { child: { dispose(): void }; consoleOff: () => void; moduleUrl: string }
+/* ================= P2：技能沉淀 / 技能库 / 自进化建议（host 侧，解锁后接真实子 Agent provider） ================= */
+
+const SKILLS_DIR = resolve('D:\\dsh-plugins\\.skills')
+const EVENTS_DIR = join(SKILLS_DIR, '_events')
+const SKILL_EVENT_CAP = 500
+const events: Array<{ ts: string; type: string; payload: Record<string, unknown> }> = []
+const suggestions = new Map<string, { id: string; type: string; suggestion: string; evidence: string; status: string; created: string }>()
+let summaryProviderName = 'mock'
+let summaryProvider: (ev: Array<{ ts: string; type: string; payload: Record<string, unknown> }>) => string | Promise<string> = mockSummaryProvider
+
+/* 事件收集器：内存环形队列 + JSONL 落盘（best-effort，失败不影响主流程）
+ * 保留策略：文件超过 EVENT_FILE_MAX_BYTES 时轮转——读回全量行、只保留最近
+ * EVENT_KEEP_LINES 条重写（截断而非删除文件，避免磁盘膨胀；内存队列同步截断）。 */
+const EVENT_FILE = join(EVENTS_DIR, 'events.jsonl')
+const EVENT_FILE_MAX_BYTES = 1048576
+const EVENT_KEEP_LINES = 300
+function rotateEventsFile(): void {
+  try {
+    const raw = readFileSync(EVENT_FILE, 'utf8')
+    const all = raw.split('\n').filter(Boolean)
+    if (all.length <= EVENT_KEEP_LINES) return
+    const kept = all.slice(-EVENT_KEEP_LINES)
+    writeFileSync(EVENT_FILE, kept.join('\n') + '\n', 'utf8')
+    events.length = 0
+    for (const line of kept) { try { events.push(JSON.parse(line)) } catch {} }
+    lifecycle('skills', '事件文件轮转：保留最近 ' + kept.length + ' 条')
+  } catch (err) { lifecycle('skills', '事件轮转失败: ' + String(err)) }
+}
+function recordEvent(type: string, payload: Record<string, unknown> = {}): { ok: boolean; event: unknown } {
+  const event = { ts: new Date().toISOString(), type, payload }
+  events.push(event)
+  if (events.length > SKILL_EVENT_CAP) events.shift()
+  try {
+    mkdirSync(EVENTS_DIR, { recursive: true })
+    appendFileSync(EVENT_FILE, JSON.stringify(event) + '\n', 'utf8')
+    if (statSync(EVENT_FILE).size > EVENT_FILE_MAX_BYTES) rotateEventsFile()
+  } catch (err) { lifecycle('skills', '事件落盘失败: ' + String(err)) }
+  lifecycle('skills', '事件[' + type + ']: ' + JSON.stringify(payload).slice(0, 120))
+  return { ok: true, event }
+}
+/* 显式清空事件（API 调用，不自动触发） */
+function clearEvents(): { ok: boolean; removed: number } {
+  const removed = events.length
+  events.length = 0
+  try { writeFileSync(EVENT_FILE, '', 'utf8') } catch (err) { lifecycle('skills', '清空事件失败: ' + String(err)) }
+  lifecycle('skills', '事件已清空（' + removed + ' 条）')
+  return { ok: true, removed }
+}
+/* 显式清空技能库（API 调用，不自动触发；保留 _events 目录） */
+function clearSkills(): { ok: boolean; removed: number } {
+  let removed = 0
+  try {
+    for (const ent of readdirSync(SKILLS_DIR, { withFileTypes: true })) {
+      if (!ent.isDirectory() || ent.name.startsWith('.') || ent.name === '_events') continue
+      rmSync(join(SKILLS_DIR, ent.name), { recursive: true, force: true })
+      removed++
+    }
+  } catch (err) { lifecycle('skills', '清空技能失败: ' + String(err)) }
+  lifecycle('skills', '技能库已清空（' + removed + ' 个）')
+  return { ok: true, removed }
+}
+
+/* mock provider：明确标注 mock，绝不伪造真实模型摘要 */
+async function mockSummaryProvider(ev: Array<{ ts: string; type: string; payload: Record<string, unknown> }>): Promise<string> {
+  const counts: Record<string, number> = {}
+  for (const e of ev) counts[e.type] = (counts[e.type] ?? 0) + 1
+  return '[mock-provider] 事件统计: ' + JSON.stringify(counts) + '\n[mock-provider] 解锁后由独立子 Agent/子会话替换本 provider，真实生成技能摘要。'
+}
+
+/* provider 注入接口：解锁后 host 侧 setSkillSummaryProvider(realFn) 接通真实摘要 */
+function setSkillSummaryProvider(fn: (ev: Array<{ ts: string; type: string; payload: Record<string, unknown> }>) => string | Promise<string>): void {
+  summaryProvider = fn
+  summaryProviderName = fn === mockSummaryProvider ? 'mock' : 'injected'
+}
+function skillSummaryProviderName(): string { return summaryProviderName }
+
+/* SKILL.md 生成器：模板渲染 + 落盘（生成器本身不调用模型） */
+async function generateSkillDoc(input: { name: string; description?: string; tags?: string[]; events?: Array<{ ts: string; type: string; payload: Record<string, unknown> }> }): Promise<{ ok: boolean; path?: string; error?: string }> {
+  const name = String(input?.name ?? '').trim()
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) return { ok: false, error: '技能名非法（字母数字开头，可含 - _）' }
+  const description = String(input?.description ?? '').trim() || '（待补充描述）'
+  const tags = Array.isArray(input?.tags) ? input.tags.map((t) => String(t).trim()).filter(Boolean) : []
+  const ev = Array.isArray(input?.events) ? input.events : events.slice(-50)
+  let summary = ''
+  try { summary = await summaryProvider(ev) } catch (err) { summary = '[provider 异常] ' + String(err) }
+  const fm = [
+    '---',
+    'name: ' + name,
+    'description: ' + description.replace(/\\n/g, ' '),
+    'tags: [' + tags.map((t) => '"' + t + '"').join(', ') + ']',
+    'created: ' + new Date().toISOString(),
+    '---'
+  ].join('\n')
+  const body = [
+    '# ' + name,
+    '',
+    description,
+    '',
+    '## 问题',
+    ev.length ? '从 ' + ev.length + ' 条开发事件中提炼：' + ev.slice(-5).map((e) => '-' + ' ' + e.type + ' @' + e.ts).join('\n') : '（无事件输入）',
+    '',
+    '## 方案',
+    String(summary).split('\n').join('\n') || '（空摘要）',
+    '',
+    '## 代码片段',
+    '```ts',
+    '// 占位：真实片段由 provider 摘要附带',
+    '```',
+    '',
+    '## 适用场景',
+    '- 同类插件开发重复踩坑时参考',
+    '- 模板生成 / 热加载 / 版本快照相关经验',
+    '',
+  ].join('\n')
+  try {
+    const dir2 = join(SKILLS_DIR, name)
+    mkdirSync(dir2, { recursive: true })
+    writeFileSync(join(dir2, 'SKILL.md'), fm + '\n' + body, 'utf8')
+    recordEvent('skill_generated', { name, tags: tags.join(',') })
+    return { ok: true, path: join(dir2, 'SKILL.md') }
+  } catch (err) { return { ok: false, error: String(err) } }
+}
+
+/* 技能库读取：扫描 .skills/，解析 frontmatter，返回列表 + 正文预览 */
+function parseFrontmatter(md: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  const m = md.match(/^---\n([\s\S]*?)\n---/)
+  if (!m) return out
+  for (const line of m[1].split('\n')) {
+    const kv = line.match(/^([a-zA-Z_]+):\s*(.*)$/)
+    if (kv) out[kv[1]] = kv[2].trim()
+  }
+  return out
+}
+function scanSkillLibrary(): Array<{ name: string; description: string; tags: string[]; created: string; preview: string; path: string }> {
+  const list: Array<{ name: string; description: string; tags: string[]; created: string; preview: string; path: string }> = []
+  let names: string[] = []
+  try { names = readdirSync(SKILLS_DIR, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.') && d.name !== '_events').map((d) => d.name) } catch {}
+  for (const name of names) {
+    try {
+      const md = readFileSync(join(SKILLS_DIR, name, 'SKILL.md'), 'utf8')
+      const fm = parseFrontmatter(md)
+      const body = md.replace(/^---[\\s\\S]*?---\\n/, '')
+      list.push({
+        name: fm.name ?? name,
+        description: fm.description ?? '',
+        tags: (fm.tags ?? '').replace(/[\[\]"']/g, '').split(',').map((t) => t.trim()).filter(Boolean),
+        created: fm.created ?? '',
+        preview: body.split('\n').filter((l) => l.trim() && !l.startsWith('#')).slice(0, 3).join(' ').slice(0, 160),
+        path: join(SKILLS_DIR, name, 'SKILL.md'),
+      })
+    } catch (err) {}
+  }
+  return list
+}
+
+/* 自进化建议：从失败事件与回滚记录产出建议对象（pending），显式调用才采纳/忽略 */
+function analyzeSuggestions(): Array<{ id: string; type: string; suggestion: string; evidence: string; status: string; created: string }> {
+  const failed = events.filter((e) => /reload_failed|install_failed|delete_failed/.test(e.type))
+  const rollbacks = events.filter((e) => e.type === 'rollback')
+  const out: Array<{ id: string; type: string; suggestion: string; evidence: string; status: string; created: string }> = []
+  const byPlugin: Record<string, number> = {}
+  for (const f of failed) { const p = String(f.payload?.plugin ?? '?'); byPlugin[p] = (byPlugin[p] ?? 0) + 1 }
+  for (const [plugin, n] of Object.entries(byPlugin)) {
+    if (n >= 2) {
+      const id = 'sug-fail-' + plugin
+      if (!suggestions.has(id)) suggestions.set(id, { id, type: 'failure-pattern', suggestion: '插件 ' + plugin + ' 连续 ' + n + ' 次失败，建议回滚到最近快照后检查 stripTs 转译兼容性', evidence: 'events: ' + n + ' 条失败', status: 'pending', created: new Date().toISOString() })
+      out.push(suggestions.get(id) as { id: string; type: string; suggestion: string; evidence: string; status: string; created: string })
+    }
+  }
+  for (const r of rollbacks) {
+    const id = 'sug-rollback-' + String(r.payload?.plugin ?? 'x') + '-' + r.ts
+    if (!suggestions.has(id)) suggestions.set(id, { id, type: 'rollback-frequent', suggestion: '插件近期发生回滚，若同一问题重复出现，考虑更新模板默认实现', evidence: r.ts, status: 'pending', created: new Date().toISOString() })
+      out.push(suggestions.get(id) as { id: string; type: string; suggestion: string; evidence: string; status: string; created: string })
+  }
+  return out
+}
+/* 采纳：显式调用才改模板；修改前自动快照模板目录 */
+function adoptSuggestion(id: string): { ok: boolean; snapshot?: string; error?: string } {
+  const s = suggestions.get(id)
+  if (!s) return { ok: false, error: '建议不存在: ' + id }
+  if (s.status !== 'pending') return { ok: false, error: '建议已处理: ' + s.status }
+  s.status = 'adopted'
+  if (s.type === 'failure-pattern' || s.type === 'rollback-frequent') {
+    const tplName = 'minimal'
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+      const snapDir = join(VERSIONS_DIR, 'templates', tplName, stamp)
+      mkdirSync(snapDir, { recursive: true })
+      const tplDir = join(TEMPLATES, tplName)
+      for (const f of readdirSync(tplDir)) copyFileSync(join(tplDir, f), join(snapDir, f))
+      const target = join(tplDir, 'index.ts')
+      const orig = readFileSync(target, 'utf8')
+      if (!orig.includes('// [adopted ' + id + ']')) writeFileSync(target, '// [adopted ' + id + '] ' + s.suggestion + '\n' + orig, 'utf8')
+      recordEvent('suggestion_adopted', { id, snapshot: snapDir })
+      return { ok: true, snapshot: snapDir }
+    } catch (err) { s.status = 'pending'; return { ok: false, error: String(err) } }
+  }
+  recordEvent('suggestion_adopted', { id })
+  return { ok: true }
+}
+function ignoreSuggestion(id: string): { ok: boolean; error?: string } {
+  const s = suggestions.get(id)
+  if (!s) return { ok: false, error: '建议不存在: ' + id }
+  if (s.status !== 'pending') return { ok: false, error: '建议已处理: ' + s.status }
+  s.status = 'ignored'
+  recordEvent('suggestion_ignored', { id })
+  return { ok: true }
+}
+
+/* ---------- SKILL.md 生成器（模板渲染，不调用模型） ---------- */
+export type SkillSummaryProvider = { name: string; summarize(events: unknown[]): string }
+
+/* 默认 provider：纯模板渲染，从事件集合归纳常见问题（不调用任何模型）。
+   真实子 Agent provider 注入后替换本实现；接口隔离，不插入主会话 Agent Loop。 */
+const templateSummaryProvider: SkillSummaryProvider = {
+  name: 'template',
+  summarize(events) {
+    const failed = events.filter((e: any) => /failed/.test(String(e?.type)))
+    const rollbacks = events.filter((e: any) => e?.type === 'rollback')
+    const lines: string[] = ['## 归纳（模板 provider，无模型调用）']
+    if (failed.length) lines.push('- 失败事件 ' + failed.length + ' 条：' + failed.slice(0, 3).map((e: any) => e.type + (e.payload?.plugin ? ':' + e.payload.plugin : '')).join('、'))
+    if (rollbacks.length) lines.push('- 回滚 ' + rollbacks.length + ' 次：' + rollbacks.slice(0, 3).map((e: any) => String(e.payload?.plugin ?? '?')).join('、'))
+    if (!failed.length && !rollbacks.length) lines.push('- 本批事件无失败/回滚，模板无增量建议')
+    return lines.join('\n')
+  },
+}
+
+export function renderSkillMd(name: string, events: unknown[], summary: string, tags: string[] = []): string {
+  const created = new Date().toISOString()
+  const body = summary.split('\n').map((l) => l.trim()).filter(Boolean).join('\n')
+  return [
+    '---',
+    'name: ' + name,
+    'description: 由工作台事件归纳的插件开发经验（' + events.length + ' 条事件）',
+    'tags: [' + tags.join(', ') + ']',
+    'created: ' + created,
+    '---',
+    '',
+    '# ' + name,
+    '',
+    '> 本文件由插件开发工作台自动渲染；摘要来源：' + (templateSummaryProvider.name) + ' provider（模板归纳，非模型生成）。',
+    '',
+    '## 问题',
+    '',
+    '- 热加载/安装失败模式（见下方归纳）',
+    '- 回滚频繁时优先检查 stripTs 转译兼容性',
+    '',
+    '## 方案',
+    '',
+    body,
+    '',
+    '## 代码片段',
+    '',
+    '// 模板占位：引用具体插件时替换为实际修复 diff',
+    '',
+    '## 适用场景',
+    '',
+    '- 同类插件重复出现失败/回滚时参考',
+    '- 新建插件前检查技能库同名条目',
+    '',
+  ].join('\n')
+}
+
+export function generateSkillSummary(events: unknown[], provider: SkillSummaryProvider = templateSummaryProvider): { name: string; content: string; provider: string } {
+  const summary = provider.summarize(events)
+  return { name: 'skill-from-events-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 14), content: summary, provider: provider.name }
+}
+
+export function writeSkill(name: string, events: unknown[], provider?: SkillSummaryProvider): { ok: boolean; path?: string; error?: string } {
+  try {
+    const summary = provider ? provider.summarize(events) : templateSummaryProvider.summarize(events)
+    const tags = ['auto', 'events']
+    const md = renderSkillMd(name, events, summary, tags)
+    const dir = join(SKILLS_DIR, name)
+    mkdirSync(dir, { recursive: true })
+    const mdPath = join(dir, 'SKILL.md')
+    writeFileSync(mdPath, md, 'utf8')
+    recordEvent('skill_generated', { name, provider: provider?.name ?? 'template' })
+    return { ok: true, path: mdPath }
+  } catch (err) { return { ok: false, error: String(err) } }
+}
+
+// 测试与外部消费的纯函数导出（不参与运行时装配）
+export { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, templateSummaryProvider }

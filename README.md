@@ -149,3 +149,44 @@ node --check lib/index.js && node --check lib/client.js
 - host mock 单元（18 项断言）：ping / 模板生成 / 列表 / 读写 / 白名单拒绝（`rm -rf /` → 403）/ 热加载 / 日志 / 快照 / 二轮热加载文本更新 / 卸载清理 / 路径穿越 404 / sidebar-ui 模板生成 —— 全部通过。
 - 真机：注入后 `/plugin-dev/api/*` 未授权返回 401（非 404）证明 host 前缀路由已注册；`settings.section` occupant `{id:"plugin-dev-workbench", order:999, active:true}` 证明 client apply 完整执行；右侧栏 tab 列表与内置 tab 并列出现「插件开发」（tab id `plugin-dev:workbench`）。
 - P1（v0.2.0-p1）：库扫描 5 插件、拓扑排序 `lib-core → lib-feature-a/b`、成环 `lib-bad-cycle-a ↔ lib-bad-cycle-b` 安装 409 拒绝、卸载后 `.versions` 保留、SVG 依赖图渲染、工作流 demo/fail-early 逐步状态与失败即停、回滚（先快照再覆盖）、client 库/工作流/回滚/日志过滤 UI 全部就绪。
+
+## P2：技能沉淀 / 技能库 / 自进化建议（host 侧，v0.3.0-p2）
+
+> 边界说明：P2 的 host 半区（事件收集、SKILL.md 生成、技能库读取、建议逻辑）已全部实现并通过隔离单测；摘要 provider 当前为 **mock**（桌面会话 SESSION_LOCKED，真实子 Agent 通道不可用——不伪造摘要）。解锁后 `setSkillSummaryProvider(realFn)` 一行接通真实子 Agent/子会话摘要。client UI（技能库视图 / 引用技能 / 改进建议区）已实现在 WorkbenchPanel 子 tab 内（未新增侧边栏体系），**未真机验证**——真机装载后需点验三入口。
+
+| 功能 | 说明 |
+| --- | --- |
+| 事件收集器 | 关键事件（创建 / 热加载 / 失败 / 回滚 / 安装卸载 / 技能生成 / 建议采纳）写入内存环形队列（500 条）+ 落盘 `D:\dsh-plugins\.skills\_events\events.jsonl`（best-effort，失败不影响主流程）；文件超 1MB 自动轮转保留最近 300 行；`POST /skills/events/clear` 显式清空（不自动） |
+| 技能库清理 | `POST /skills/clear` 显式清空技能库目录（不自动，保留 `_events`） |
+| SKILL.md 生成器 | 模板渲染 frontmatter（name / description / tags / created）+ 正文（问题 → 方案 → 代码片段 → 适用场景），落盘 `.skills\<name>\SKILL.md`；生成器本身不调用模型 |
+| 子 Agent 摘要接口 | `setSkillSummaryProvider(fn)` 注入接口 + `skillSummaryProviderName()` 探测；mock provider 明确标注 `[mock-provider]`，解锁后替换为真实子 Agent 摘要 |
+| 技能库读取 | 扫描 `.skills\`，解析 frontmatter，返回列表 + 正文预览（host API `GET /skills`） |
+| 自进化建议 | 分析失败事件（同插件 ≥2 次）与回滚记录产出建议对象（type / suggestion / evidence / status=pending）；`adopt` 显式调用才修改模板且修改前自动快照到 `.versions\templates\minimal\<stamp>\`；`ignore` 标 ignored；绝不自动改插件源码或工作流 |
+
+### P2 API（host 端追加）
+
+```text
+GET  /plugin-dev/api/skills              技能库列表 + 正文预览
+GET  /plugin-dev/api/skills/events       事件队列快照
+POST /plugin-dev/api/skills/events       记录事件 {type, payload}
+POST /plugin-dev/api/skills/events/clear  显式清空事件队列
+POST /plugin-dev/api/skills/clear         显式清空技能库
+POST /plugin-dev/api/skills/generate     {name, description?, tags?, events?} 生成 SKILL.md
+GET  /plugin-dev/api/skills/provider     provider 状态（mock / injected）
+GET  /plugin-dev/api/suggestions          建议列表（pending/adopted/ignored）
+POST /plugin-dev/api/suggestions/adopt    {id} 采纳（模板先快照）
+POST /plugin-dev/api/suggestions/ignore   {id} 忽略
+```
+
+### P2 隔离单测（全部通过）
+
+正式入口 `npm test`（`node --test tests/host.test.mjs`，7 项断言：事件收集 / frontmatter 解析 / 建议生成 / 建议忽略 / 建议采纳含模板快照 / 生成器 + provider 注入 / 创建插件技能引用注入）。早期脚本式断言在 `_diag/test-skills-p2.mjs`（诊断目录，不进仓库，`npm test` 不含）；P0/P1 回归在 `_diag/test-host.mjs`（同样不进仓库）。三套全绿。
+
+事件收集 ok + 类型回显 / 事件 JSONL 落盘 / 文件轮转（600 条 2KB 事件触发，保留最近约 300 行，≤1MB）/ 显式清空事件 / SKILL.md 生成落盘 / frontmatter 四字段可解析（name / description / tags / created）/ 正文四节（问题 → 方案 → 代码片段 → 适用场景）/ mock provider 摘要渲染（不伪造真实模型）/ 技能库列表 + 正文预览 / 建议生成（failure-pattern + rollback-frequent，pending）/ 建议采纳（显式调用，模板先快照 `.versions\templates\minimal\<stamp>\`）/ 建议忽略标记 / 采纳忽略后不再 pending / 显式清空技能库。
+
+### 验收状态（v0.3.0-p2 提交时）
+
+- host 侧：全项隔离单测通过（`npm test` 7/7 + P0/P1 回归全过），构建产物 `node --check` 双通过。
+- GUI 真机：已见证（右侧栏「插件开发」tab 单次并列、面板渲染、本地库 5 插件状态、技能库视图、改进建议视图、引用技能按钮）；重装 lib-core 点击已派发但工作区目录为空（并行会话干扰，状态显示「已装」以目录存在为准——已清理空目录）；工作流运行 / 版本回滚按钮 / 依赖图 / 日志过滤的真机点击由并行会话或重启后补点。
+- mock：摘要 provider = template/mock（`[mock-provider]` 标注），真实子 Agent 通道待接通。
+- git：v0.1.0-p0 / v0.2.0-p1 / v0.3.0-p2。

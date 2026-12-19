@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-dev-workbench",
-  "version": "0.2.0-p1",
+  "version": "0.3.0-p2",
   "description": "插件开发工作台：better-sidebar 原生 tab —— 模板生成 / 文件读写 / 白名单命令 / 热加载 / 调试日志 / 版本快照",
   "type": "module",
   "main": "lib/index.js",
@@ -47,6 +47,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node scripts/build.mjs"
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/host.test.mjs"
   }
 }
