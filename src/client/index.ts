@@ -111,6 +111,7 @@ window.__ModuleLoader__.load({
       const [sugg, setSugg] = useState([])
       /* ---- P4：远程市场 / 组合编排 / 经验合并 ---- */
       const [marketEntries, setMarketEntries] = useState([])
+      const [localMarketEntries, setLocalMarketEntries] = useState([])
       const [marketSource, setMarketSource] = useState('')
       const [marketMsg, setMarketMsg] = useState('')
       const [marketPlan, setMarketPlan] = useState(null)
@@ -152,6 +153,9 @@ window.__ModuleLoader__.load({
       }, [])
       const refreshMarket = useCallback(async () => {
         try { const r = await api('/market/remote'); setMarketEntries(r.entries ?? []); setMarketSource(r.source ?? ''); setMarketMsg(r.ok ? '' : (r.error ?? '拉取失败')) } catch (e) { setMarketMsg('拉取失败: ' + String(e?.message ?? e)) }
+      }, [])
+      const refreshLocalMarket = useCallback(async () => {
+        try { const r = await api('/market'); setLocalMarketEntries(r.market ?? []) } catch {}
       }, [])
       const doInstallMarket = async (name) => {
         try {
@@ -220,6 +224,7 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         refresh()
+        refreshLocalMarket()
         const t = setInterval(() => {
           refresh()
           refreshLogs()
@@ -227,9 +232,10 @@ window.__ModuleLoader__.load({
           refreshWf()
           refreshSkills()
           refreshSugg()
+          refreshLocalMarket()
         }, 5000)
         return () => clearInterval(t)
-      }, [refresh, refreshLogs])
+      }, [refresh, refreshLogs, refreshLocalMarket])
 
       useEffect(() => { refreshLogs() }, [refreshLogs])
 
@@ -500,6 +506,17 @@ window.__ModuleLoader__.load({
           h('div', { className: 'pdw row', style: { marginTop: 10 } },
             h('span', { style: { fontWeight: 600, fontSize: 12, flex: 1 } }, '🌐 远程市场（索引拉取 + checksum 校验）'),
             h('button', { onClick: refreshMarket, disabled: busy }, '刷新'),
+          ),
+          h('div', { className: 'pdw row', style: { marginTop: 6 } },
+            h('span', { style: { fontWeight: 600, fontSize: 12, flex: 1 } }, '📦 本地市场（checksum 来自 manifest）'),
+            h('button', { onClick: refreshLocalMarket, disabled: busy }, '刷新'),
+          ),
+          h('div', { className: 'pdw list', style: { maxHeight: 160, overflow: 'auto' } },
+            localMarketEntries.length ? localMarketEntries.map((e) => h('div', { key: e.name, className: 'pdw item' },
+              h('span', { className: 'pdw nm' }, e.name + '@' + e.version),
+              h('span', { style: { fontSize: 10, color: 'var(--theme-text-tertiary,#777)' } }, String(e.checksum ?? '').slice(0, 12) + '…'),
+              h('button', { disabled: busy, onClick: () => doInstallMarket(e.name) }, '计划安装'),
+            )) : h('div', { className: 'pdw item' }, h('span', { className: 'pdw nm' }, '（本地市场为空）')),
           ),
           h('div', { className: 'pdw row', style: { marginTop: 6 } },
             marketMsg ? h('span', { className: 'pdw st off', style: { fontSize: 11 } }, '● 拉取失败') : (marketEntries.length > 0 ? h('span', { className: 'pdw st on', style: { fontSize: 11 } }, '● 可用 ' + marketEntries.length + ' 项') : h('span', { className: 'pdw st', style: { fontSize: 11 } }, '○ 拉取中或为空')),
