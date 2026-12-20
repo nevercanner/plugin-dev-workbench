@@ -5,7 +5,7 @@
 
 > **v0.9.2-p20 验收口径更正（2026-12-20）**：本次只修口径与隔离，不改功能范围。① **export-only 不再冒充激活成功**：`installLibrary`/`installMarket` 对无 `apply` 的清单包返回 `activated:false` + `skipped:'no-apply'` + `skippedReason:'no-apply'`，日志写「安装完成（export-only 插件，无需运行时激活）」「已从库安装…（export-only，未激活）」；带 `apply` 成功才 `activated:true`；`apply` 或 `ctx.plugin` 抛错时 `activated:false` 且 `skippedReason` 记录 `apply-failed:` / `plugin-create-failed:`（不再出现「安装失败却 activated=true」）。② **回滚后重新激活**：`rollbackTo(ctx, plugin, stamp)`（GUI 路由 `POST /rollback`）回滚文件后调 `hotReload` 重新加载，返回 `{ok,plugin,stamp,activated}`；export-only 返回 `activated:false`；旧签名 `rollbackTo(plugin,stamp)` 仅还原文件不激活。③ **测试隔离**：数据根可用 `PDW_DATA_ROOT` 覆盖（`dataRoot()`，默认仍是 `D:\dsh-plugins`）；`tests/host.test.mjs` 在 import 前设为临时目录，不再写真实 `workspaces/market/.versions`（此前每次 `npm test` 会用夹具覆写真实 `market/mk-tiny`、`market/mk-after` 的 `index.ts`，即 409/checksum 事故源）。`npm test` 现 37/37 通过（新增 p20 三条：export-only 不冒充激活、apply 失败 activated=false+原因、rollback 激活）。
 > **v0.9.2-p22 修复会话切换自动弹出工作台 BUG（2026-12-20）**：病灶——client 半 `ensureTabInSession` 订阅 better-sidebar store，任何会话切换（切换模型 / 新建会话 / 切换会话）都会自动 `openTab`，导致每个新会话被强制弹出「🧩 插件开发」工作台，用户并未主动打开。改法——移除自动补开逻辑与 `subscribeState` 订阅，仅保留全局 `registerTab`（tab 类型仍在侧栏 strip 可见），tab 实例改由用户点击 strip 里的「🧩 插件开发」才打开；卸载清理仅保留 `off()`。验证——`npm run build` 成功、`npm test` 37/37、`node --check lib/client.js` 通过；GUI 点验需刷新页面加载新 bundle 后切会话确认不再自动弹出。
-> **v0.10.0-p23 验证补点（2026-12-20）**：A1 fork 子会话驱动经 `dsh_bus_whoami` / `dsh_bus_agents` / `dsh_bus_send` 往返两轮实证——`plugindev-pdw` 注册 → 向运行中的 LibreTV 会话发消息 → 目标以独立会话上下文回执（「总线可达，A1 消息已收到」+ 会话标题 + 子会话首条独立消息），第二轮原文逐字回传；主会话上下文未被污染（回执只含对方会话标题与其首条消息，未出现本工作台消息），子会话轮次在主会话 Agent Loop 之外。A5 局域网 IP 端到端（`0.0.0.0:8123`、经 `192.168.2.3` 访问）：`fetchMarketIndex` → `marketRemotePlan` → `installFromMarket`（checksum 通过 + 激活）→ 二次校验 sha256 一致；坏 checksum 返回 412 且不落盘。B4 本地市场（带 apply）回归：`installMarket(mk-apply)` `activated:true` → `uninstallLibrary` ok → 重装 `activated:true`；`npm test` 37/37，`PDW_DATA_ROOT` 隔离后真实 `market/` 目录快照前后 diff=0。 本补点另含 B1/B2/B3 真机：事件总线 emit→onEvent 只投同事件订阅者、成环拒绝并返回 `A -> B -> A`、卸载清理；`composeRuntime` 修 plan.ok 判定后 `mk-tiny → mk-after` 按序 ok；自进化默认 no-op、显式 `finalizeSkillSession` 落 `.skills/<name>/SKILL.md`、`adoptSuggestion` 只写快照不改模板/源码。
+> **v0.10.0-p23 验证补点（2026-12-20）**：A1 总线驱动实证（来源：DSH 会话存储 `session-77d630fb-…` 的 `session.v4.jsonl` 事件流）——`plugindev-pdw` 是 `parentSession=session-0bcca6a6…` 的**独立 live 会话**（`isSeeded:false`，非 seeded fork），经 `dsh_bus_whoami`→`dsh_bus_agents`（22 身份）→`dsh_bus_register`→`dsh_bus_send` 向运行中的 LibreTV 会话 `session-2dc6bffb…` 发两条 request，对方以**自身上下文**回执（第一条「总线可达，A1 消息已收到」+ 自己的会话标题 `探索｜LibreTV影视站移植到电视可行性` + 自己首条消息前 60 字；第二条原样逐字回传），回执以 `origin=dsh-session-send` 的外部消息进入 `plugindev-pdw` 的 inbox，主会话 `0bcca6a6` 的 turn 30 无任何 `tool/*` 或插入消息（未污染工作台主会话上下文）。A5 局域网 IP 端到端（`0.0.0.0:8123`、经 `192.168.2.3`）：`fetchMarketIndex` → `marketRemotePlan` → `installFromMarket`（checksum 通过 + 激活）→ 二次 sha256 一致；坏 checksum 返回 412 且不落盘；真实公网 `marketIndexUrl` 仍待配置。B4 本地市场（带 apply）回归：`installMarket(mk-apply)` `activated:true` → `uninstallLibrary` ok → 重装 `activated:true`；`npm test` 37/37，`PDW_DATA_ROOT` 隔离后真实 `market/` 快照前后 diff=0。B1/B2/B3 host 形态复跑（mock ctx 调真实 `apply`，经注册的 `dispatch` 走 POST/GET 路由）：`emitEvent`→`onEvent` 只投同事件订阅者、成环拒绝 `A -> B -> A`、`stop()` 后不再投递；`composeRuntime` 正序 `demo-b → demo-a` 两步 ok、`cyc-a ↔ cyc-b` 返回 `循环: cyc-a -> cyc-b -> cyc-a`；`recordEvent` 不落盘 → `/skills/finalize`（mock provider）生成 `.skills/<name>/SKILL.md` → `reload_failed×2` 出建议 → `/suggestions/adopt` 只写 `adopted-suggestion.md` 快照且源码不变。
 
 >
 > **v0.9.2-p18 验证补点（2026-12-20）**：高级愿景四项与 C 档远程市场补点完成。新增事件总线（声明/投递/环检测/卸载清理）、独立自进化模块（默认 no-op，显式 opt-in 才沉淀）、远程市场索引拉取与端点校验收敛；`adoptSuggestion` 改为只写建议快照，不再改插件源码。远程市场本地 HTTP 端到端测试拿到真凭据：拉取 index.json → sha256 校验 → 下载 entry → 落盘 → 激活 → 二次校验通过，checksum 不匹配 412 拒绝且不落盘；正式 `npm test` 34/34、p7 5/5、p8 9/9 全绿。fork 子会话驱动、依赖图边渲染像素级、日志过滤 computedStyle 三项仍保持 C 档（当前工具面无 prompt/截图/execute 凭据，不伪造新 turn 或 DOM 证据），已在三档表逐项标注。README 三档表、远程市场 A 档证据、fork 隔离语义与本地市场两类结果口径均已更新。
@@ -366,7 +366,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 | useRef 运行时错误定性 | **非 better-sidebar bug**，是本地 lib/client.js 构建产物过期（源码已 import useRef）→ 重建 lib + 解除卡顿重载后消失 |
 | 热加载独立 Fiber 卸载（v0.9.2-p16） | **A 档真机点验**：带 apply 插件 gui-verify-plugin 连点两次「热加载」——15:58:08 首次加载成功（`[gui-verify-plugin] loaded at 2026-12-20T07:58:08.197Z`）；15:58:24 二次加载先「已卸载（旧 Fiber 副作用已 dispose）」再新 loaded，**无** `cannot get property "dispose" without inject`。修复改为 `ctx.plugin()` 独立 Fiber + `ctx.isolate(name,label)` 服务隔离，`fiber.dispose()` 卸载，绝不读 `Context.dispose`；单测 25/25（含独立 Fiber、isolate 命名、apply 抛错回滚） |
 | 带 apply 插件本地市场安装→激活→卸载闭环（v0.9.2-p17） | **A 档真机点验（与热加载共用同一套 Fiber 生命周期）**：mk-tiny 备份移出后点「计划安装」→ 确认卡 checksum 4488bf7e… →「确认安装（本地）」→ 日志「热加载成功」「事件[hot_reload]: {"plugin":"mk-tiny"}」「事件[library_installed]」「市场安装 mk-tiny@1.0.0（checksum 已校验）」；磁盘 `workspaces/mk-tiny` 四文件落盘 + `.versions/mk-tiny/2026-12-20T08-09-02-245Z` 与 `-251Z` 双快照；点本地库「移除」→ 日志「已卸载（旧 Fiber 副作用已 dispose）」「已卸装（保留 .versions 快照）」「事件[library_uninstalled]: {"plugin":"mk-tiny"}」；磁盘 workspace 删除、快照保留。安装激活/卸载 dispose 均走 `ctx.plugin()` 独立 Fiber（`fiber.dispose()`），与 p16 热加载同路径，无分叉 |
-| 远程市场真实 URL 端到端（v0.9.2-p18） | **A 档（本地 HTTP 模拟真实 URL；非公网真实市场）**：`fetchMarketIndex` 从 `http://127.0.0.1:<port>/market/index.json` 拉取索引 → `marketRemotePlan` 校验 entry/checksum → `installFromMarket` 下载 entry 原文落盘 → `installMarket` 走同一 `ctx.plugin(wrapper)` 激活 → 二次校验 sha256 通过；checksum 不匹配返回 412 且不落盘。`npm test` 34/34（含 2 个远程市场用例），p7 5/5、p8 9/9；真实公网市场需配置 `marketIndexUrl` 后接入 |
+| 远程市场真实 URL 端到端（v0.9.2-p18） | **A 档（本地 HTTP 模拟真实 URL；非公网真实市场）**：`fetchMarketIndex` 从 `http://127.0.0.1:<port>/market/index.json` 拉取索引 → `marketRemotePlan` 校验 entry/checksum → `installFromMarket` 下载 entry 原文落盘 → `installMarket` 走同一 `ctx.plugin(wrapper)` 激活 → 二次校验 sha256 通过；checksum 不匹配返回 412 且不落盘。`npm test` 34/34（含 2 个远程市场用例），p7 5/5、p8 9/9；真实公网市场需配置 `marketIndexUrl` 后接入（**口径：本地/局域网 HTTP 模拟 A 档，公网待配置**） |
 | 事件总线（v0.9.2-p18） | **A 档（单测）**：`declareEventIO`/`emitEvent`/`onEvent`/`detectEventCycle`/`unregisterPluginEventsFull`；投递带 `{from,evt,payload}`、disposer 后停止、声明成环拒绝并返回 `A -> B -> A`、卸载清理监听/声明/emitter；`npm test` 3 个专用用例通过 |
 | 自进化保守闭环（v0.9.2-p18） | **A 档（单测）**：`src/selfevolution.ts` 默认 `sediment()` no-op（`explicit-trigger-required`），显式 `trigger` 取 `'manual'` 或 `'sessionEndOptIn'` 才聚合；`mergeSkills` 去重并保留冲突来源；`aggregateCrossSessions` 跨会话 facts 去重可复现；`adoptSuggestion` 只写 `.versions/templates/minimal/<stamp>/adopted-suggestion.md`，不改模板/插件源码；`npm test` 4/4 selfevolution + host 断言通过 |
 
@@ -390,10 +390,10 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 
 | 项 | 定性 | 已有证据 | 解锁步骤 |
 |---|---|---|---|
-| fork 后子会话驱动（新 turn） | **已升 A（v0.10.0-p23）**：`dsh_bus_whoami`/`dsh_bus_agents`/`dsh_bus_send` 往返两轮实证——独立 live 会话收到总线 request 并以自身上下文回执（原文逐字回传），主会话上下文未被污染、Agent Loop 未互插。原磁盘间接证据（子会话首行 `origin=side, isSeeded=true`、`parentSession=session-0bcca6a6…`、fork 后父消息 0 命中、独立目录与 `turnOpen` 独立）保留为隔离佐证 | 总线回执两份（本会话 m00191/m00207 记录） | 已解锁；同批 fork 子会话 `session-f03f1d28…` 本身未回执（可能归档/忙），不阻塞 A 档 |
+| fork 后子会话驱动（新 turn） | **已升 A（v0.10.0-p23）**：`dsh_bus_whoami`/`dsh_bus_agents`/`dsh_bus_register`/`dsh_bus_send` 往返两轮实证——独立 live 会话 `plugindev-pdw`（`session-77d630fb…`，`parentSession=0bcca6a6…`，`isSeeded:false`）向运行中的 LibreTV 会话发 request，对方以自身上下文回执（第一条带自己标题与首条消息前 60 字，第二条原文逐字回传），回执经总线以 `origin=dsh-session-send` 外部消息进入收件方 inbox。主会话 `0bcca6a6` turn 30 无任何 tools/message 插入，工作台上下文未进入对方。原磁盘间接证据（`session-f03f1d28…` 侧边会话首行 `origin=side, isSeeded=true`）保留为隔离佐证 | 会话存储 `session-77d630fb…/session.v4.jsonl` 事件流（whoami/agents/register/send/inbox/收件方 reply 与上轮原文） | 已解锁；`session-f03f1d28…` 侧边子会话未直接回执（可能归档/忙），不阻塞 A 档 |
 | 远程市场真实公网 URL | **C 档，公网待配置**：本机 `marketIndexUrl` 为空（`~/.dsh/profiles/desktop/package.json`、`~/.dsh/super-injector/registry.json` 均无），远程安装 UI 显示拉取中/空；本地 HTTP 模拟真实 URL 的拉取→sha256→落盘→激活→412 拒绝已 A 档（v0.9.2-p18 `npm test`） | 本地 HTTP 端到端测试通过；UI 远程条目不可见 | 在 DSH 配置 `marketIndexUrl` 指向公网 index.json（含 `entry` 与 `checksum`），点远程市场刷新→计划安装→确认安装，验 checksum 与落盘 |
-| 依赖图边渲染像素级 | **C 档**：截图 `maxImageBytes` 失败、a11y 对 SVG 内部不可见 | `depGraphSvg()` 单测（SVG 含边+箭头+marker） | 换支持 image 的模型后 getScreenshot 取证 |
-| 日志过滤 computedStyle | **C 档**：浏览器 execute gate off、截图不可用 | 单测：级别+关键词过滤 | 同上 |
+| 依赖图边渲染像素级 | **C 档**：截图 `maxImageBytes` 失败、a11y 对 SVG 内部不可见 | `depGraphSvg()` 单测（SVG 含边+箭头+marker） | 需支持 image 的模型截图，或 execute gate 开启后 DOM 取证（查 svg 内部 `<line>/<path>`） |
+| 日志过滤 computedStyle | **C 档**：浏览器 execute gate off、截图不可用 | 单测：级别+关键词过滤 | 需支持 image 的模型截图，或 execute gate 开启后用 `getComputedStyle(el).display` 取证 |
 
 **C. 未验 / mock**
 
@@ -418,17 +418,18 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 
 ### A1 fork 子会话经总线驱动（升 A）
 
-- 通道：`dsh_bus_whoami` → `dsh_bus_agents`（22 身份）→ `dsh_bus_send`（`to` 可为 session id 或名册名）。
-- 实测：以 `plugindev-pdw` 身份向运行中的 LibreTV 会话 `session-2dc6bffb…` 发两条 request，对方以自身会话上下文回执（第一条「总线可达，A1 消息已收到」+ 自己标题 `探索｜LibreTV影视站移植到电视可行性` + 自己上下文首条前 60 字；第二条原样逐字回传测试文案）。
-- 隔离证据：回执内容仅含对方会话数据，本工作台的 A1 指令文本与工作台上下文未进入对方；对方回执不携带本会话消息；主会话 Agent Loop 未插入对方 turn（回执经总线作为外部消息到达，不写本会话会话体）。
-- 剩余：同一 fork 子会话（`session-f03f1d28…`，origin=side）本身未直接收到总线消息（未回执，可能正忙或已归档），但总线路由已对另一个独立 live 会话完成全链路往返。
+- 通道：`dsh_bus_whoami` → `dsh_bus_agents`（22 身份：`dsh-team:ok(1)` + `dsh-sessions:ok(21)`）→ `dsh_bus_register` → `dsh_bus_send`（`to` 可为 session id 或名册名）。
+- 实测主体：`plugindev-pdw` = `session-77d630fb-14d7-4075-8ea3-3d20dbea2636`，`parentSession=session-0bcca6a6-0f79-4ad8-8b75-6c8692cadbe5`，**独立 live 会话**（`isSeeded:false`，非 seeded fork），与工作台上下文隔离。
+- 两轮往返：向运行中的 LibreTV 会话 `session-2dc6bffb-725d-41db-95cb-9d74cd92b70f` 发两条 request；对方以**自身上下文**回执——第一条「总线可达，A1 消息已收到」+ 自己标题 `探索｜LibreTV影视站移植到电视可行性` + 自己首条消息前 60 字；第二条原样逐字回传测试文案。回执经总线作为**外部消息**进入 `plugindev-pdw` 的 inbox（`origin=dsh-session-send`，`from=2dc`, `target=77d`）。
+- 隔离证据（会话存储 `session-77d630fb-…/session.v4.jsonl` 事件流）：回执只含对方会话的标题与首条消息摘要；工作台主会话 `0bcca6a6` 的 turn 30 无任何 `tool/*` 或插入消息，A1 请求由 `77d` 的独立 turn 发起、不经主会话 Agent Loop；总线消息只落在收件方 inbox，不写发件方会话体。
+- 口径更正：旧表述「fork 出的子会话」不准确——实际为 `parentSession=0bcca6a6` 的独立会话（`isSeeded:false`）；另一 `session-f03f1d28…`（origin=side）未直接回执，不阻塞本项。
 
-### A5 局域网 IP 端到端（升 A 档·本地模拟，公网待配置）
+### A5 局域网 IP 端到端（升 A 档·本地/局域网 HTTP 模拟，公网待配置）
 
 - 服务绑定 `0.0.0.0:8123`，经局域网地址 `http://192.168.2.3:8123/index.json` 访问（非 127.0.0.1）。
 - 链路：`fetchMarketIndex` 拉取（ok/remote）→ `marketRemotePlan`（checksum 前 12 位 e8dd5e8568ff / status remote-ok）→ `installFromMarket`（checksumVerified:true / activated:true）→ 落盘 `index.ts, market.json, package.json` → 二次 sha256 核对与 manifest 一致。
 - 反向：坏 checksum 索引 → 412 `checksum 不匹配` 且不落盘。
-- 真实公网 `marketIndexUrl` 仍需配置；当前口径「本地/局域网 HTTP 模拟 A 档、公网待配置」。
+- 真实公网 `marketIndexUrl` 仍需配置；当前口径统一为「**本地/局域网 HTTP 模拟 A 档、公网待配置**」。
 
 ### B4 本地市场（带 apply）回归
 
@@ -437,20 +438,21 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 
 ### B1 事件总线真机（升 A）
 
-- host 真机探针（node 子进程加载 `lib/index.js`，mock ctx 调 `apply`）：`emitEvent("producer","ping",{hello:1})` → `onEvent("consumer","ping",…)` 收到 `{from:"producer",evt:"ping",payload:{hello:1}}`；未订阅该事件的监听者收不到（只投递给同事件订阅者）。
-- 成环拒绝：`declareEventIO("A",{emit:["x"],on:["y"]})` ok=true 后 `declareEventIO("B",{emit:["y"],on:["x"]})` 返回 `{ok:false, cycle:["A","B","A"], error:"循环事件依赖: A -> B -> A"}`。
-- 卸载清理：`unregisterPluginEventsFull("C"/"D")` 后声明表为 `{}`，再次 emit 无监听收到（旧监听已不在 composeListeners）。
-- 修复（P23）：① `eventGraph` 预检纳入「尚未提交的新声明」（否则 declareEventIO 永远看不到新插件的 on/emit）；② `emitEvent` 只投递给 `key.endsWith(':'+evt)` 且 `name !== plugin` 的监听者（原实现把事件广播给所有 key）。`npm test` 37/37 全绿（含 eventbus 三条）。
+- host 形态探针（`node _diag/probe-p23-host.mjs`，mock ctx 调真实 `apply` 并用注册到的 `dispatch` 以假 req/res 走 HTTP 路由）：`emitEvent("host-probe","evt:probe",{data:42})` → `onEvent` 收到 `{from:"host-probe",evt:"evt:probe",payload:{data:42}}`，`got=1`；`declareEventIO` 后 `getEventDeclarations()` 含 `host-probe`；`stop()` 后再 emit `got` 仍为 `1`（disposer 后不再投递）。
+- 成环拒绝：`declareEventIO("A",{emit:["a:evt"]})` ok → `declareEventIO("B",{on:["a:evt"],emit:["b:evt"]})` ok → `declareEventIO("A",{emit:["a:evt"],on:["b:evt"]})` 返回 `{ok:false, cycle:["A","B","A"], error:"循环事件依赖: A -> B -> A"}`。
+- 卸载清理：`npm test` 的「eventbus 卸载插件清理监听、声明与 emitter」用例通过（`unregisterPluginEventsFull` 后声明表 `{}`、旧监听不再投递）。
+- 修复（P23）：① `eventGraph` 预检纳入尚未提交的新声明；② `emitEvent` 只投递给 `key.endsWith(':'+evt)` 且 `name !== plugin` 的监听者。`npm test` 37/37 全绿。
+- 边界：本次为 host 形态（mock ctx + 假 req/res），未在桌面 GUI 点按钮触发——GUI 无事件总线入口。
 
 ### B2 compose 运行时真机（升 A）
 
-- 修复：`composeRuntime` 原按 `plan.ok` 判失败，但 `composePlan` 契约为 `{order,cycle,missing}`（无 ok 字段）→ 恒返回 `缺失: `（修复前实测 `{"ok":false,"steps":[],"error":"缺失: "}`）。改为按 `cycle.length || missing.length` 判失败。
-- 修复后 host 真机实测 `GET /plugin-dev/api/compose/runtime?roots=mk-tiny,mk-after`：`{ok:true, order:["mk-tiny","mk-after"], steps:[{plugin:"mk-tiny",status:"ok"},{plugin:"mk-after",status:"ok"}]}`，日志 `emit: mk-tiny -> compose:start` 后 `emit: mk-after -> compose:start`（按依赖顺序执行）。
-- 循环事件依赖：`declareEventIO` 预检成环返回 `ok:false, cycle:["A","B","A"]`（见 B1）。
-- 备注：GUI「🔗 组合编排」面板因并行会话反复切换右侧栏未能稳定点验（a11y 读到 roots 已填、编排按钮 dispatch），本项证据为 host dispatch 真机路径；如需 GUI 像素级证据待窗口独占时补。
+- 修复：`composeRuntime` 原按 `plan.ok` 判失败，但 `composePlan` 契约为 `{order,cycle,missing}`（无 ok 字段）→ 恒返回 `缺失: `。改为按 `cycle.length || missing.length` 判失败。
+- host 形态实测（`POST /plugin-dev/api/compose/runtime`，`PDW_DATA_ROOT` 临时根）：正序 — `roots:["demo-a"]`（`demo-a` compose after `demo-b`）→ `{ok:true, order:["demo-b","demo-a"], steps:[{plugin:"demo-b",status:"ok"},{plugin:"demo-a",status:"ok"}]}`。
+- 循环拒绝 — `cyc-a`（dependencies `cyc-b` + compose after `cyc-b`）、`cyc-b`（compose after `cyc-a`）→ `{ok:false, order:[], steps:[], error:"循环: cyc-a -> cyc-b -> cyc-a"}`，不执行任何 step。
+- 备注：GUI「🔗 组合编排」面板因并行会话反复切换右侧栏未能稳定点验（a11y 读到 roots 已填、编排按钮 dispatch），本项证据为 host 形态真机复跑；函数导出与 HTTP 路由两条路径均实测。
 
 ### B3 自进化保守闭环真机（升 A）
 
-- 隔离 `PDW_DATA_ROOT` 独立目录：仅 `recordEvent('reload_failed')×2`（无显式触发）→ `.skills` 下只有 `_events` 事件日志，**无** 任何 `SKILL.md`（默认 no-op 成立）。
-- 手动显式 `finalizeSkillSession({name:'demo-skill'})` → 返回 `ok:true, path: …/.skills/demo-skill/SKILL.md`，文件 frontmatter `name: demo-skill` 落盘（sediment 显式触发生成成功）。
-- `adoptSuggestion('sug-fail-demo-x')` → `ok:true`，只写 `workspaces/.versions/templates/minimal/<stamp>/adopted-suggestion.md` 快照（内容为建议+证据，标注「不修改模板或插件源码」），未改模板/源码；`sourceFilesTouched:[]` 记入事件。
+- 隔离 `PDW_DATA_ROOT` 独立目录，经 HTTP dispatch：先 `POST /skills/events {type:"plugin_loaded"}`（非显式触发）→ `.skills` 下只有 `_events`，**无** 任何 `SKILL.md`（默认 no-op 成立）。
+- 手动显式 `POST /skills/finalize {name:"p23-host-probe"}` → 200，落盘 `…/.skills/p23-host-probe/SKILL.md`（375 bytes，frontmatter `name: p23-host-probe`，摘要行 `[mock-provider]` 标注，未直调模型）。
+- `POST /skills/events {type:"reload_failed", plugin:"demo-a"}×2` → `GET /suggestions` 出 `sug-fail-demo-a`（type=failure-pattern, status=pending）→ `POST /suggestions/adopt {id}` → `{ok:true, snapshot:"…/workspaces/.versions/templates/minimal/<stamp>"}`，快照目录仅 `adopted-suggestion.md` 一个文件；`demo-a` 的 `package.json`/`index.ts` 前后字节对比不变（`sourceUnchanged:true`）。
