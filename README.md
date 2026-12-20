@@ -438,6 +438,12 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 - `npm test` 37/37；`installMarket(ctx,"mk-apply")` → `{ok:true, activated:true, checksumVerified:true}`；`uninstallLibrary` ok；重装再次 `activated:true`。
 - 隔离：`PDW_DATA_ROOT` 指到临时目录，真实 `D:/dsh-plugins/market`（mk-after / mk-tiny / remote-verify 三夹具，9 文件）在 `npm test` 与脚本回归前后快照 diff=0。
 
+### A2 自动弹 tab 回归验证（不再自动弹出——代码 + 运行时探针）
+
+- 红线核对（`src/client/index.ts`）：`const inject = ["slots"]`；`ctx.effect(() => { const sidebar = ctx.get("betterSidebar"); ... off = sidebar.registerTab({ id: TAB_ID, title: "插件开发", order: 99, ... }); return () => { typeof off === "function" && off() } }, "plugin-dev-workbench: register tab")` —— `registerTab` 确在 `ctx.effect` 内，`off()` disposer 保留；`lib/client.js` 中无 `openTab` / `ensureTab` / `subscribe` / `autoOpen`（仅注释残留）。
+- 运行时探针（`_diag/probe-a2-client.cjs`，在假 `window.__ModuleLoader__` 沙箱加载真实 `lib/client.js`，以假 ctx 调 `apply`）：`inject=["slots"]`；调用序列 = `effect:plugin-dev-workbench: register tab` → `get:betterSidebar` → `registerTab:plugin-dev:workbench|order=99|title=插件开发`；**没有任何 `openTab`/订阅/自动打开的调用**；执行 effect 返回的 disposer 后 `offCalled=1`（卸载清理生效）。
+- 结论：BUG 的病根（`ensureTabInSession` 订阅 store 自动 `openTab`）已从源码与构建产物中移除；`registerTab` 仅注册类型（strip 常驻），实例打开由用户点 strip「🧩 插件开发」触发。
+- 边界（如实标注）：本轮**未**在 GUI 里对「新建会话 / 切会话 / 切模型不弹、点侧栏 tab 才开」三场景逐一点验——桌面 GUI 需点击/截图（`cua.getScreenshot()` 抛 `MODEL_DOES_NOT_SUPPORT_IMAGES`，`win.click` 无坐标参数）。三场景 GUI 点验仍待补；修复性质为「删掉自动打开」，代码+探针已可证不自动打开，等待用户手动刷新页面加载新 bundle 后以实际界面确认。
 ### B1 事件总线真机（升 A）
 
 - host 形态探针（`node _diag/probe-p23-host.mjs`，mock ctx 调真实 `apply` 并用注册到的 `dispatch` 以假 req/res 走 HTTP 路由）：`emitEvent("host-probe","evt:probe",{data:42})` → `onEvent` 收到 `{from:"host-probe",evt:"evt:probe",payload:{data:42}}`，`got=1`；`declareEventIO` 后 `getEventDeclarations()` 含 `host-probe`；`stop()` 后再 emit `got` 仍为 `1`（disposer 后不再投递）。
