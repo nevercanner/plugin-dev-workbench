@@ -580,16 +580,19 @@ function eventList(value: unknown): string[] {
   return []
 }
 
-function eventGraph(declsFor?: (plugin: string) => EventDecl): Map<string, string[]> {
+function eventGraph(declsFor?: (plugin: string) => EventDecl, plugins?: Iterable<string>): Map<string, string[]> {
   const read = declsFor ?? ((plugin: string) => eventDeclarations.get(plugin) ?? {})
+  // 预检（declareEventIO）时需要把“尚未提交的新声明”也纳入：显式传入插件集合。
+  const allPlugins = new Set<string>(plugins ?? [])
+  for (const p of eventDeclarations.keys()) allPlugins.add(p)
   const emitters = new Map<string, string[]>()
   for (const [plugin, events] of eventEmitters) emitters.set(plugin, events.slice())
-  for (const [plugin, decl] of eventDeclarations) {
+  for (const plugin of allPlugins) {
     const merged = [...(emitters.get(plugin) ?? []), ...eventList(read(plugin).emit)]
     emitters.set(plugin, [...new Set(merged)])
   }
   const graph = new Map<string, string[]>()
-  for (const consumer of new Set([...eventDeclarations.keys(), ...emitters.keys()])) {
+  for (const consumer of new Set([...allPlugins, ...emitters.keys()])) {
     const ons = eventList(read(consumer).on)
     if (!ons.length) continue
     const edges = new Set<string>()
@@ -640,7 +643,7 @@ export function declareEventIO(plugin: string, decl: EventDecl): { ok: boolean; 
   const on = eventList(decl?.on)
   const nextDecls = new Map(eventDeclarations)
   nextDecls.set(plugin, { emit, on })
-  const cycle = findEventCycle(eventGraph((name) => nextDecls.get(name) ?? {}))
+  const cycle = findEventCycle(eventGraph((name) => nextDecls.get(name) ?? {}, nextDecls.keys()))
   if (cycle.length) {
     const message = '循环事件依赖: ' + cycle.join(' -> ')
     lifecycle('eventbus', message)
@@ -1042,7 +1045,10 @@ function emitEvent(plugin: string, evt: string, payload: Record<string, unknown>
   }
   lifecycle('compose', 'emit: ' + plugin + ' -> ' + evt + ' ' + JSON.stringify(payload))
   for (const [name, fns] of Object.entries(composeListeners)) {
-    if (name !== plugin) for (const fn of fns) { try { fn({ from: plugin, evt, payload }) } catch {} }
+    // key = plugin:evt（全名比较自环过滤，保留既有 dispose 语义）；只投递给订阅了同一事件的监听者
+    if (name === plugin) continue
+    if (!name.endsWith(':' + evt)) continue
+    for (const fn of fns) { try { fn({ from: plugin, evt, payload }) } catch {} }
   }
 }
 function onEvent(plugin: string, evt: string, fn: (e: any) => void): () => void {
@@ -1059,7 +1065,8 @@ function unregisterPluginEvents(plugin: string): void {
 }
 async function composeRuntime(ctx: any, roots: string[]): Promise<{ ok: boolean; order: string[]; steps: Array<{ plugin: string; status: string; detail?: string }>; error?: string }> {
   const plan = composePlan(roots)
-  if (!plan.ok) return { ok: false, order: [], steps: [], error: plan.cycle.length ? '循环: ' + plan.cycle.join(' -> ') : '缺失: ' + plan.missing.join(', ') }
+  // composePlan 契约为 { order, cycle, missing }（无 ok 字段）；按 cycle/missing 判失败，避免恒走失败分支。
+  if (plan.cycle.length || plan.missing.length) return { ok: false, order: [], steps: [], error: plan.cycle.length ? '循环: ' + plan.cycle.join(' -> ') : '缺失: ' + plan.missing.join(', ') }
   const steps: Array<{ plugin: string; status: string; detail?: string }> = []
   for (const name of plan.order) {
     steps.push({ plugin: name, status: 'running' })
