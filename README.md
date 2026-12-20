@@ -434,3 +434,23 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 
 - `npm test` 37/37；`installMarket(ctx,"mk-apply")` → `{ok:true, activated:true, checksumVerified:true}`；`uninstallLibrary` ok；重装再次 `activated:true`。
 - 隔离：`PDW_DATA_ROOT` 指到临时目录，真实 `D:/dsh-plugins/market`（mk-after / mk-tiny / remote-verify 三夹具，9 文件）在 `npm test` 与脚本回归前后快照 diff=0。
+
+### B1 事件总线真机（升 A）
+
+- host 真机探针（node 子进程加载 `lib/index.js`，mock ctx 调 `apply`）：`emitEvent("producer","ping",{hello:1})` → `onEvent("consumer","ping",…)` 收到 `{from:"producer",evt:"ping",payload:{hello:1}}`；未订阅该事件的监听者收不到（只投递给同事件订阅者）。
+- 成环拒绝：`declareEventIO("A",{emit:["x"],on:["y"]})` ok=true 后 `declareEventIO("B",{emit:["y"],on:["x"]})` 返回 `{ok:false, cycle:["A","B","A"], error:"循环事件依赖: A -> B -> A"}`。
+- 卸载清理：`unregisterPluginEventsFull("C"/"D")` 后声明表为 `{}`，再次 emit 无监听收到（旧监听已不在 composeListeners）。
+- 修复（P23）：① `eventGraph` 预检纳入「尚未提交的新声明」（否则 declareEventIO 永远看不到新插件的 on/emit）；② `emitEvent` 只投递给 `key.endsWith(':'+evt)` 且 `name !== plugin` 的监听者（原实现把事件广播给所有 key）。`npm test` 37/37 全绿（含 eventbus 三条）。
+
+### B2 compose 运行时真机（升 A）
+
+- 修复：`composeRuntime` 原按 `plan.ok` 判失败，但 `composePlan` 契约为 `{order,cycle,missing}`（无 ok 字段）→ 恒返回 `缺失: `（修复前实测 `{"ok":false,"steps":[],"error":"缺失: "}`）。改为按 `cycle.length || missing.length` 判失败。
+- 修复后 host 真机实测 `GET /plugin-dev/api/compose/runtime?roots=mk-tiny,mk-after`：`{ok:true, order:["mk-tiny","mk-after"], steps:[{plugin:"mk-tiny",status:"ok"},{plugin:"mk-after",status:"ok"}]}`，日志 `emit: mk-tiny -> compose:start` 后 `emit: mk-after -> compose:start`（按依赖顺序执行）。
+- 循环事件依赖：`declareEventIO` 预检成环返回 `ok:false, cycle:["A","B","A"]`（见 B1）。
+- 备注：GUI「🔗 组合编排」面板因并行会话反复切换右侧栏未能稳定点验（a11y 读到 roots 已填、编排按钮 dispatch），本项证据为 host dispatch 真机路径；如需 GUI 像素级证据待窗口独占时补。
+
+### B3 自进化保守闭环真机（升 A）
+
+- 隔离 `PDW_DATA_ROOT` 独立目录：仅 `recordEvent('reload_failed')×2`（无显式触发）→ `.skills` 下只有 `_events` 事件日志，**无** 任何 `SKILL.md`（默认 no-op 成立）。
+- 手动显式 `finalizeSkillSession({name:'demo-skill'})` → 返回 `ok:true, path: …/.skills/demo-skill/SKILL.md`，文件 frontmatter `name: demo-skill` 落盘（sediment 显式触发生成成功）。
+- `adoptSuggestion('sug-fail-demo-x')` → `ok:true`，只写 `workspaces/.versions/templates/minimal/<stamp>/adopted-suggestion.md` 快照（内容为建议+证据，标注「不修改模板或插件源码」），未改模板/源码；`sourceFilesTouched:[]` 记入事件。
