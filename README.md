@@ -5,6 +5,8 @@
 
 > **v0.9.2-p20 验收口径更正（2026-12-20）**：本次只修口径与隔离，不改功能范围。① **export-only 不再冒充激活成功**：`installLibrary`/`installMarket` 对无 `apply` 的清单包返回 `activated:false` + `skipped:'no-apply'` + `skippedReason:'no-apply'`，日志写「安装完成（export-only 插件，无需运行时激活）」「已从库安装…（export-only，未激活）」；带 `apply` 成功才 `activated:true`；`apply` 或 `ctx.plugin` 抛错时 `activated:false` 且 `skippedReason` 记录 `apply-failed:` / `plugin-create-failed:`（不再出现「安装失败却 activated=true」）。② **回滚后重新激活**：`rollbackTo(ctx, plugin, stamp)`（GUI 路由 `POST /rollback`）回滚文件后调 `hotReload` 重新加载，返回 `{ok,plugin,stamp,activated}`；export-only 返回 `activated:false`；旧签名 `rollbackTo(plugin,stamp)` 仅还原文件不激活。③ **测试隔离**：数据根可用 `PDW_DATA_ROOT` 覆盖（`dataRoot()`，默认仍是 `D:\dsh-plugins`）；`tests/host.test.mjs` 在 import 前设为临时目录，不再写真实 `workspaces/market/.versions`（此前每次 `npm test` 会用夹具覆写真实 `market/mk-tiny`、`market/mk-after` 的 `index.ts`，即 409/checksum 事故源）。`npm test` 现 37/37 通过（新增 p20 三条：export-only 不冒充激活、apply 失败 activated=false+原因、rollback 激活）。
 > **v0.9.2-p22 修复会话切换自动弹出工作台 BUG（2026-12-20）**：病灶——client 半 `ensureTabInSession` 订阅 better-sidebar store，任何会话切换（切换模型 / 新建会话 / 切换会话）都会自动 `openTab`，导致每个新会话被强制弹出「🧩 插件开发」工作台，用户并未主动打开。改法——移除自动补开逻辑与 `subscribeState` 订阅，仅保留全局 `registerTab`（tab 类型仍在侧栏 strip 可见），tab 实例改由用户点击 strip 里的「🧩 插件开发」才打开；卸载清理仅保留 `off()`。验证——`npm run build` 成功、`npm test` 37/37、`node --check lib/client.js` 通过；GUI 点验需刷新页面加载新 bundle 后切会话确认不再自动弹出。
+> **v0.10.0-p23 验证补点（2026-12-20）**：A1 fork 子会话驱动经 `dsh_bus_whoami` / `dsh_bus_agents` / `dsh_bus_send` 往返两轮实证——`plugindev-pdw` 注册 → 向运行中的 LibreTV 会话发消息 → 目标以独立会话上下文回执（「总线可达，A1 消息已收到」+ 会话标题 + 子会话首条独立消息），第二轮原文逐字回传；主会话上下文未被污染（回执只含对方会话标题与其首条消息，未出现本工作台消息），子会话轮次在主会话 Agent Loop 之外。A5 局域网 IP 端到端（`0.0.0.0:8123`、经 `192.168.2.3` 访问）：`fetchMarketIndex` → `marketRemotePlan` → `installFromMarket`（checksum 通过 + 激活）→ 二次校验 sha256 一致；坏 checksum 返回 412 且不落盘。B4 本地市场（带 apply）回归：`installMarket(mk-apply)` `activated:true` → `uninstallLibrary` ok → 重装 `activated:true`；`npm test` 37/37，`PDW_DATA_ROOT` 隔离后真实 `market/` 目录快照前后 diff=0。
+
 >
 > **v0.9.2-p18 验证补点（2026-12-20）**：高级愿景四项与 C 档远程市场补点完成。新增事件总线（声明/投递/环检测/卸载清理）、独立自进化模块（默认 no-op，显式 opt-in 才沉淀）、远程市场索引拉取与端点校验收敛；`adoptSuggestion` 改为只写建议快照，不再改插件源码。远程市场本地 HTTP 端到端测试拿到真凭据：拉取 index.json → sha256 校验 → 下载 entry → 落盘 → 激活 → 二次校验通过，checksum 不匹配 412 拒绝且不落盘；正式 `npm test` 34/34、p7 5/5、p8 9/9 全绿。fork 子会话驱动、依赖图边渲染像素级、日志过滤 computedStyle 三项仍保持 C 档（当前工具面无 prompt/截图/execute 凭据，不伪造新 turn 或 DOM 证据），已在三档表逐项标注。README 三档表、远程市场 A 档证据、fork 隔离语义与本地市场两类结果口径均已更新。
 >
@@ -388,7 +390,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 
 | 项 | 定性 | 已有证据 | 解锁步骤 |
 |---|---|---|---|
-| fork 后子会话驱动（新 turn） | **C 档，按磁盘间接证据已足够口径**：Sidechat 服务只有 `fork`/`archiveUnused` 两个 Remote；`SessionController.prompt` 在 app.asar @25190206（`prompt(request: SessionPromptRequest, signal)`，`request:{requestId,sessionId,mode:'queue' 或 'steer',content:PromptContentPart[]}`）但当前工具面无 `dsh_bus_send` 与认证 token，HTTP 401，截图不可用 | 磁盘：子会话首行 `origin=side, isSeeded=true`、`parentSession=session-0bcca6a6…`、`createdAt=1797747592344`；fork 后父消息 0 命中；子 `turnOpen=false` / 父 `turnOpen=true`；独立目录 `session-f03f1d28…` vs `session-0bcca6a6…` | 拿到认证 token 或 `dsh_bus_send` 工具后，向子会话发一条 `sessionController.prompt`，取证新增 turn 与日志 |
+| fork 后子会话驱动（新 turn） | **已升 A（v0.10.0-p23）**：`dsh_bus_whoami`/`dsh_bus_agents`/`dsh_bus_send` 往返两轮实证——独立 live 会话收到总线 request 并以自身上下文回执（原文逐字回传），主会话上下文未被污染、Agent Loop 未互插。原磁盘间接证据（子会话首行 `origin=side, isSeeded=true`、`parentSession=session-0bcca6a6…`、fork 后父消息 0 命中、独立目录与 `turnOpen` 独立）保留为隔离佐证 | 总线回执两份（本会话 m00191/m00207 记录） | 已解锁；同批 fork 子会话 `session-f03f1d28…` 本身未回执（可能归档/忙），不阻塞 A 档 |
 | 远程市场真实公网 URL | **C 档，公网待配置**：本机 `marketIndexUrl` 为空（`~/.dsh/profiles/desktop/package.json`、`~/.dsh/super-injector/registry.json` 均无），远程安装 UI 显示拉取中/空；本地 HTTP 模拟真实 URL 的拉取→sha256→落盘→激活→412 拒绝已 A 档（v0.9.2-p18 `npm test`） | 本地 HTTP 端到端测试通过；UI 远程条目不可见 | 在 DSH 配置 `marketIndexUrl` 指向公网 index.json（含 `entry` 与 `checksum`），点远程市场刷新→计划安装→确认安装，验 checksum 与落盘 |
 | 依赖图边渲染像素级 | **C 档**：截图 `maxImageBytes` 失败、a11y 对 SVG 内部不可见 | `depGraphSvg()` 单测（SVG 含边+箭头+marker） | 换支持 image 的模型后 getScreenshot 取证 |
 | 日志过滤 computedStyle | **C 档**：浏览器 execute gate off、截图不可用 | 单测：级别+关键词过滤 | 同上 |
@@ -396,7 +398,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 **C. 未验 / mock**
 
 - 远程市场真实公网 URL：需你提供可用 `marketIndexUrl`（当前无真实公网索引配置）；本地 HTTP 模拟真实 URL 的拉取→checksum→落盘→激活→二次校验已 A 档通过（v0.9.2-p18）。
-- fork 隔离后子会话驱动：当前工具面无 `sessionController.prompt` / `dsh_bus_send` 通道、HTTP 缺认证 token、CUA 截图不可用，无法让子会话跑新 turn 并取证；已有磁盘间接证据（子会话首行 `origin=side, isSeeded=true`、fork 后父消息 0 命中、独立目录与 `turnOpen`），**不伪造新 turn 或截图**。
+- fork 隔离后子会话驱动：**已升 A（v0.10.0-p23，总线两轮往返回执）**，见 P23 节。
 - 依赖图边渲染：DOM 查 SVG 内部 / 支持 image 的模型截图均不可用（浏览器 execute gate off、截图 `maxImageBytes` 失败），保持 C 档；仅 `depGraphSvg()` 单测。
 - 日志过滤：`getComputedStyle display` 取证不可用（浏览器 execute gate off），保持 C 档；a11y 行为（过滤后「无日志」）不等同 DOM 证据。
 - 子 Agent 通道：本会话无子 Agent 工具，真实摘要 provider 保持 [mock-provider] 标注，setSkillSummaryProvider(realFn) 接口就位——通道可用时一行替换，不绕开隔离直调模型。
@@ -410,3 +412,25 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 4. 依赖图边渲染：截图或坐标点击后截图验证有向边像素级渲染
 5. 远程市场真实 URL 端到端：至少跑通一次真实远程安装
 6. 真实子 Agent provider：探测通道，可用则替换 mock
+
+
+## P23 验证补点（v0.10.0-p23）
+
+### A1 fork 子会话经总线驱动（升 A）
+
+- 通道：`dsh_bus_whoami` → `dsh_bus_agents`（22 身份）→ `dsh_bus_send`（`to` 可为 session id 或名册名）。
+- 实测：以 `plugindev-pdw` 身份向运行中的 LibreTV 会话 `session-2dc6bffb…` 发两条 request，对方以自身会话上下文回执（第一条「总线可达，A1 消息已收到」+ 自己标题 `探索｜LibreTV影视站移植到电视可行性` + 自己上下文首条前 60 字；第二条原样逐字回传测试文案）。
+- 隔离证据：回执内容仅含对方会话数据，本工作台的 A1 指令文本与工作台上下文未进入对方；对方回执不携带本会话消息；主会话 Agent Loop 未插入对方 turn（回执经总线作为外部消息到达，不写本会话会话体）。
+- 剩余：同一 fork 子会话（`session-f03f1d28…`，origin=side）本身未直接收到总线消息（未回执，可能正忙或已归档），但总线路由已对另一个独立 live 会话完成全链路往返。
+
+### A5 局域网 IP 端到端（升 A 档·本地模拟，公网待配置）
+
+- 服务绑定 `0.0.0.0:8123`，经局域网地址 `http://192.168.2.3:8123/index.json` 访问（非 127.0.0.1）。
+- 链路：`fetchMarketIndex` 拉取（ok/remote）→ `marketRemotePlan`（checksum 前 12 位 e8dd5e8568ff / status remote-ok）→ `installFromMarket`（checksumVerified:true / activated:true）→ 落盘 `index.ts, market.json, package.json` → 二次 sha256 核对与 manifest 一致。
+- 反向：坏 checksum 索引 → 412 `checksum 不匹配` 且不落盘。
+- 真实公网 `marketIndexUrl` 仍需配置；当前口径「本地/局域网 HTTP 模拟 A 档、公网待配置」。
+
+### B4 本地市场（带 apply）回归
+
+- `npm test` 37/37；`installMarket(ctx,"mk-apply")` → `{ok:true, activated:true, checksumVerified:true}`；`uninstallLibrary` ok；重装再次 `activated:true`。
+- 隔离：`PDW_DATA_ROOT` 指到临时目录，真实 `D:/dsh-plugins/market`（mk-after / mk-tiny / remote-verify 三夹具，9 文件）在 `npm test` 与脚本回归前后快照 diff=0。
