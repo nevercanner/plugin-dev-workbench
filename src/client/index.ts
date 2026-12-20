@@ -28,12 +28,12 @@ window.__ModuleLoader__.load({
     const TEMPLATES = ['minimal', 'sidebar-ui']
 
     /* ---------- 小工具 ---------- */
-    async function api(path, init) {
+    async function api(path, init, opts) {
       const res = await fetch(API + path, { cache: 'no-store', headers: { 'content-type': 'application/json' }, ...init })
       let body = null
       try { body = await res.json() } catch { body = null }
-      if (!res.ok || body?.ok === false) {
-        const msg = body?.error?.message ?? body?.message ?? ('HTTP ' + res.status)
+      if (!res.ok || (body?.ok === false && !opts?.rawOk)) {
+        const msg = body?.error?.message ?? body?.message ?? body?.error ?? ('HTTP ' + res.status)
         throw new Error(msg)
       }
       return body
@@ -214,7 +214,7 @@ window.__ModuleLoader__.load({
       }
       const doRunCompose = async () => {
         setBusy(true)
-        try { const roots = composeRoots.split(',').map((s) => s.trim()).filter(Boolean); const r = await api('/compose/runtime', { method: 'POST', body: JSON.stringify({ roots }) }); setComposeRes(r); flash(r.ok ? '编排完成' : '编排失败') } catch (e) { flash(String(e?.message ?? e), 'err') }
+        try { const roots = composeRoots.split(',').map((s) => s.trim()).filter(Boolean); const r = await api('/compose/runtime', { method: 'POST', body: JSON.stringify({ roots }) }, { rawOk: true }); setComposeRes(r); flash(r.ok ? '编排完成' : '编排被拒绝', r.ok ? 'ok' : 'err') } catch (e) { flash(String(e?.message ?? e), 'err') }
         finally { setBusy(false) }
       }
       const doFinalizeMerge = async () => {
@@ -382,6 +382,10 @@ window.__ModuleLoader__.load({
             return h('div', { className: 'pdw' },
         h('style', null, css),
         h('h3', null, '🧩 插件开发工作台'),
+        msg ? h('div', { className: 'pdw msg ' + msg.type }, msg.text) : null,
+        composeRes && view === 'compose' ? h('div', { className: 'pdw msg ' + (composeRes.ok ? 'ok' : 'err') },
+          composeRes.ok ? '✓ 编排成功: ' + (composeRes.order ?? []).join(' → ') : '⊘ 编排被拒绝: ' + (composeRes.error ?? '未知错误'),
+        ) : null,
         h('div', { className: 'pdw row' },
           h('input', { value: newName, placeholder: '新插件名 (a-z0-9_-)', onChange: (e) => setNewName(e.target.value) }),
           h('select', { value: tpl, onChange: (e) => setTpl(e.target.value) }, TEMPLATES.map((t2) => h('option', { key: t2, value: t2 }, t2))),
@@ -397,7 +401,6 @@ window.__ModuleLoader__.load({
           )) : h('div', { className: 'pdw item' }, h('span', { className: 'pdw nm' }, '（技能库为空，先沉淀一条经验）')),
         ) : null,
         h('div', { className: 'pdw list', style: { maxHeight: 180, overflow: 'auto' } }, rows.length ? rows : h('div', { className: 'pdw item' }, h('span', { className: 'pdw nm' }, '（空工作区）'))),
-        msg ? h('div', { className: 'pdw msg ' + msg.type }, msg.text) : null,
         selected ? h('div', null,
           h('div', { className: 'pdw row' },
             h('span', { style: { fontWeight: 600, fontSize: 12, flex: 1 } }, '▸ ' + selected.name),
@@ -573,15 +576,15 @@ window.__ModuleLoader__.load({
           ),
           composeRes ? h('div', { className: 'pdw list', style: { marginTop: 8 } },
             composeRes.ok ? h('div', { className: 'pdw item' }, h('span', { className: 'pdw st on' }, '✓ 编排成功: ' + (composeRes.order ?? []).join(' → '))) : null,
+            !composeRes.ok ? h('div', { className: 'pdw item' }, h('span', { className: 'pdw st off' }, '⊘ 编排被拒绝: ' + (composeRes.error ?? '未知错误'))) : null,
             (composeRes.cycle ?? []).length ? h('div', { className: 'pdw item' }, h('span', { className: 'pdw st off' }, '环: ' + composeRes.cycle.join(' → '))) : null,
             (composeRes.missing ?? []).length ? h('div', { className: 'pdw item' }, h('span', { className: 'pdw st none' }, '缺失: ' + composeRes.missing.join(', '))) : null,
-            (composeRes.steps ?? []).map((s) => h('div', { key: s.idx, className: 'pdw item' },
-              h('span', { className: 'pdw nm' }, s.idx + '. ' + s.plugin),
+            (composeRes.steps ?? []).map((s, i2) => h('div', { key: i2, className: 'pdw item' },
+              h('span', { className: 'pdw nm' }, (i2 + 1) + '. ' + s.plugin),
               h('span', { className: 'pdw st ' + (s.status === 'ok' ? 'on' : s.status === 'failed' ? 'off' : 'none') }, s.status),
-              s.error ? h('span', { style: { color: 'var(--theme-danger,#e74c3c)', fontSize: 11 } }, ' ' + s.error) : null,
+              (s.detail ?? s.error) ? h('span', { style: { color: 'var(--theme-danger,#e74c3c)', fontSize: 11 } }, ' ' + (s.detail ?? s.error)) : null,
             )),
-          ) : null,
-        ) : null,
+          ) : null,        ) : null,
         /* ---- P4 副面板：经验合并 ---- */
         view2 === 'merge' ? h('div', null,
           h('div', { className: 'pdw row', style: { marginTop: 10 } },
