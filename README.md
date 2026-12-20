@@ -402,7 +402,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 - 依赖图边渲染：DOM 查 SVG 内部 / 支持 image 的模型截图均不可用（浏览器 execute gate off、截图 `maxImageBytes` 失败），保持 C 档；仅 `depGraphSvg()` 单测。
 - 日志过滤：`getComputedStyle display` 取证不可用（浏览器 execute gate off），保持 C 档；a11y 行为（过滤后「无日志」）不等同 DOM 证据。
 - 子 Agent 通道：本会话无子 Agent 工具，真实摘要 provider 保持 [mock-provider] 标注，setSkillSummaryProvider(realFn) 接口就位——通道可用时一行替换，不绕开隔离直调模型。
-- 无 remote 未 push：本地 tag `v0.9.2-p17-apply-market-verify` / `v0.9.2-p18-advanced-features-verify` / `v0.9.2-p19-readme-restore` / `v0.9.2-p20-activation-truth-and-isolation` 均已对齐各自提交，工作树 clean；待配置 remote 后补 `git push origin main`、逐个 `git push origin <tag>`、`gh release create <tag>`（Release notes 用中文写清病灶/症状/改法/验证/安装）。
+- 无 remote 未 push（截至 2026-12-21）：`git remote -v` 为空，当前分支 `master`；最新提交 `e13f153` 与本地 tag `v0.10.0-p23` 对齐（B2 前端修复 + README 证据），工作树 clean；`package.json` version=`0.10.0-p23`。待用户提供 remote 后一次做完：`git push -u origin master`（或改名 main 后 push）、逐个 `git push origin <tag>`、`gh release create v0.10.0-p23 --notes-file <中文 notes: 病灶/症状/改法/验证/安装>`。workflow-dispatch 需配置 `RELEASE_REMOTE` 后才会跑。
 
 **未竟项（补点清单——独占窗口后按序点，不阻塞 v0.7.0-p7）**
 
