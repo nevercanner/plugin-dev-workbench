@@ -433,6 +433,8 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 
 ### B4 本地市场（带 apply）回归
 
+- 本轮复跑（2026-12-21 01:32 本地，`_diag/probe-b4-market.mjs`，真实 `lib.apply` + mock ctx，PDW_DATA_ROOT 临时根并拷入真实 market 三夹具）：`installMarket(ctx,"mk-tiny")` → `{ok:true, checksumVerified:true, activated:true}`；`uninstallLibrary` → `{ok:true}`（workspace 删除、library 保留、`.versions/mk-tiny` 保留）；重装再次 `activated:true`；再卸载 ok；临时根 market 9 文件哈希前后一致，真实 `D:/dsh-plugins/market` 9 文件哈希前后一致，`npm test` 前后哈希一致（37/37 pass）。
+
 - `npm test` 37/37；`installMarket(ctx,"mk-apply")` → `{ok:true, activated:true, checksumVerified:true}`；`uninstallLibrary` ok；重装再次 `activated:true`。
 - 隔离：`PDW_DATA_ROOT` 指到临时目录，真实 `D:/dsh-plugins/market`（mk-after / mk-tiny / remote-verify 三夹具，9 文件）在 `npm test` 与脚本回归前后快照 diff=0。
 
