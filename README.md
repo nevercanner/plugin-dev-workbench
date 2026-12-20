@@ -1,6 +1,8 @@
 > **当前状态：功能冻结于 v0.8.0-p8；v0.9.x 经授权新增侧边对话集成，修复后重新冻结于最新 tag，后续只接受 bug 修复与验证补点。**
 > 不再新增功能模块，只接受 bug 修复与验证补点。
 >
+> **v0.9.2-p18 验证补点（2026-12-20）**：高级愿景四项与 C 档远程市场补点完成。新增事件总线（声明/投递/环检测/卸载清理）、独立自进化模块（默认 no-op，显式 opt-in 才沉淀）、远程市场索引拉取与端点校验收敛；`adoptSuggestion` 改为只写建议快照，不再改插件源码。远程市场本地 HTTP 端到端测试拿到真凭据：拉取 index.json → sha256 校验 → 下载 entry → 落盘 → 激活 → 二次校验通过，checksum 不匹配 412 拒绝且不落盘；正式 `npm test` 34/34、p7 5/5、p8 9/9 全绿。fork 子会话驱动、依赖图边渲染像素级、日志过滤 computedStyle 三项仍保持 C 档（当前工具面无 prompt/截图/execute 凭据，不伪造新 turn 或 DOM 证据），已在三档表逐项标注。README 三档表、远程市场 A 档证据、fork 隔离语义与本地市场两类结果口径均已更新。
+>
 > **v0.9.2-p14 验证补点（2026-12-20）**：dsh 重启后 client 模块重载（stale `doForkSidechat is not defined` 消失）；「侧边对话」按钮在旧会话（有已完成轮次）真机点验——点击后侧边对话面板打开（标题「侧边对话（sub-conversation）」+ 打开按钮渲染，无错误 flash），fork 成功路径生效；tab 自动补回（ensureTabInSession）会话切换后 live 验证通过。sidechat 服务结论已按 better-sidebar 0.35.1 源码核实更正（见「Sidechat 服务核实」节）。**市场安装前预确认卡已 GUI 点验通过（v0.9.2-p13）**：远程市场视图新增本地市场清单入口，点「计划安装」→ GET /market/plan（修了被通用 /market/<name> 路由抢先命中的顺序 bug）→ 渲染 checksum/依赖/compose + 确认/取消按钮；本地市场 mk-tiny/mk-after 两条目均可见。**v0.9.2-p14 本地市场闭环**：本地「计划安装」确认安装改走 `POST /market/install`（本地 manifest 分支，独立于远程 index，不依赖 marketIndexUrl），确认按钮文案为「确认安装（本地）」；远端安装仍走 `/market/remote/install`（无 marketIndexUrl 保持 C 档）。**v0.9.2-p15 修复 export-only 插件热加载误报**：根因是 `hotReload` 对 cordis Context 读取不存在的 `dispose` 属性（框架代理抛 `cannot get property "dispose" without inject`）+ 对无 `apply` 导出的包抛 400；现加 `safeDispose()` 安全探测与 `no-apply` 跳过激活分支，新增 22nd 单测用 hostileCtx mock 复现真实 cordis 行为，22/22 pass。fork 升 A 证据按磁盘间接证据表述（HTTP 响应字段未直接读取），并补 isSeeded 冻结种子语义说明。**本地市场真装闭环已 GUI 点验通过（v0.9.2-p14）**：mk-after 点「计划安装」→「确认安装（本地）」→ `POST /market/install` 成功，library/workspace 落盘 + `.versions` 双快照 + 日志「市场安装 mk-after@0.1.0（checksum 已校验）」；v0.9.2-p15 已修复该热加载误报（`safeDispose()` + 无 `apply` 跳过激活），本地真装闭环安装/校验/落盘/快照/激活（或合法跳过）全绿。**v0.9.2-p16 修复带 apply 插件热加载的 Fiber 生命周期**：p15 的 `safeDispose()` 只解决 export-only 与读取 `Context.dispose` 的误报；对带 `apply` 的插件仍需真正隔离并卸载旧 Fiber。现改为 `ctx.plugin()` 为插件创建独立 Fiber（`ctx.isolate(name,label)` 只做服务隔离，生命周期与父 Fiber 共享，不可直接 dispose）；卸载/回滚统一走 `fiber.dispose()`，绝不再读 `Context.dispose`。GUI 真机连点两次 gui-verify-plugin「热加载」：15:58:08 首次加载成功并打印 `[gui-verify-plugin] loaded at ...`；15:58:24 二次加载日志出现「已卸载（旧 Fiber 副作用已 dispose）」+ 新 loaded，**无** `cannot get property "dispose" without inject`，同时单测 25/25 全绿（新增独立 Fiber + isolate(name,label) + apply 抛错回滚用例）。**v0.9.2-p17 带 apply 插件本地市场安装→激活→卸载闭环真机点验**：先把 workspaces 已有的 mk-tiny 备份移出 → 远程市场视图「📦 本地市场」点 mk-tiny「计划安装」→ 确认卡「安装确认: mk-tiny@1.0.0 / checksum: 4488bf7ebd657e80... / 依赖: (空) / compose: mk-tiny」→ 点「确认安装（本地）」→ 日志「热加载成功」「事件[hot_reload]: {"plugin":"mk-tiny"}」「事件[library_installed]」「市场安装 mk-tiny@1.0.0（checksum 已校验）」，磁盘 `workspaces/mk-tiny` 四文件落盘 + `.versions/mk-tiny` 双快照 → 本地库行点「移除」→ 日志「已卸载（旧 Fiber 副作用已 dispose）」「已卸装（保留 .versions 快照）」「事件[library_uninstalled]」，磁盘 workspace 删除、快照保留。证明带 apply 插件走与热加载**同一套** `ctx.plugin()` 独立 Fiber 生命周期（安装激活/卸载 dispose 复用 `fiber.dispose()`），路径一致，无需分叉。本地市场两类结果口径已明确（见「本地市场安装的两类结果口径」节）。**tag 覆盖记录**：旧 tag 曾指向已丢弃提交，当前 `v0.9.2-p17-apply-market-verify` 已重建对齐 HEAD，工作树 clean。
 
 # plugin-dev-workbench —— 插件开发工作台
@@ -275,7 +277,7 @@ better-sidebar 0.35.1 host 源码 `lib/index.js:29926-29929` 实证：官方 sid
 | 带 `apply` 导出（如 mk-tiny） | `typeof mod.apply === 'function'` | `ctx.plugin(wrapper)` 建独立 Fiber + `ctx.isolate(name,label)` 服务隔离，调用 `apply(ctx)` 激活；卸载走 `fiber.dispose()` 清理旧 Fiber 副作用 | `热加载成功` / `事件[hot_reload]` / `事件[library_installed]` / `已从库安装…并已激活`；卸载 `已卸载（旧 Fiber 副作用已 dispose）` + `已卸装（保留 .versions 快照）` + `事件[library_uninstalled]` |
 | export-only（如 mk-after） | 无 `apply` 导出 | 合法清单包，仅落盘与 `.versions` 快照，**不做运行时激活**（`skipped:'no-apply'`），不报错 | `模块无 apply 导出，跳过运行时激活（export-only 插件）` / `安装完成（export-only 插件，无需运行时激活）`；**不得**出现「已激活」字样 |
 
-两类共用同一套骨架：`hotReload` 统一走 `safeDispose()` 安全探测（绝不读 `Context.dispose`），带 apply 分支才进入 Fiber 生命周期。因此「带 apply 激活/卸载」与「export-only 跳过」不是两套实现，而是同一 `hotReload` 的分支结果。GUI 真机两路径均已点验（见三档表 A 档「本地市场真装闭环」与「带 apply 插件本地市场安装→激活→卸载闭环」）。
+两类共用同一套骨架：`hotReload` 统一走 `ctx.plugin(wrapper)` 独立 Fiber + `ctx.isolate(name,label)` 服务隔离（卸载走 `fiber.dispose()`，绝不读 `Context.dispose`；v0.9.2-p15 的 `safeDispose()` 已在 v0.9.2-p16 删除），带 apply 分支才进入 Fiber 生命周期。因此「带 apply 激活/卸载」与「export-only 跳过」不是两套实现，而是同一 `hotReload` 的分支结果。GUI 真机两路径均已点验（见三档表 A 档「本地市场真装闭环」与「带 apply 插件本地市场安装→激活→卸载闭环」）。
 
 ## 验收状态
 
@@ -325,7 +327,7 @@ POST /plugin-dev/api/suggestions/ignore   {id} 忽略
 { "name": "mk-tiny", "version": "1.0.0", "dependencies": {}, "entry": "lib/index.js", "checksum": "<sha256 hex 64>" }
 ```
 
-**市场目录**：本地文件市场 `D:\dsh-plugins\market\<name>\`（目录扫描，source: local-file-market）。远程 URL 通道 `fetchMarketIndex(remoteUrl)` 接口已留——当前环境未验证网络，远程安装显式抛 502「网络未验」，不静默失败。
+**市场目录**：本地文件市场 `D:\dsh-plugins\market\<name>\`（目录扫描，source: local-file-market）。远程 URL 通道 `fetchMarketIndex(remoteUrl)` / `marketRemotePlan` / `installFromMarket` / `/market/remote` / `/market/remote/status` / `/market/remote/install` 已实现：索引拉取 → entry 下载 → sha256 checksum 校验 → 落盘 → `ctx.plugin(wrapper)` 激活；checksum 不匹配返回 412 且不落盘，超时/不可用返回结构化 status 并在 UI 显示（v0.9.2-p18 本地 HTTP 端到端测试已验；真实公网 remote 需配置 `marketIndexUrl` 后接入）。
 
 **安装闭环**：校验 checksum（412 拒绝）→ 依赖拓扑检查（成环/缺失 409 拒绝）→ 复制到本地库 → installLibrary 一键安装（热加载激活）。卸载走本地库卸载（保留 .versions 快照），与本地库行为一致。
 
@@ -368,27 +370,34 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 | useRef 运行时错误定性 | **非 better-sidebar bug**，是本地 lib/client.js 构建产物过期（源码已 import useRef）→ 重建 lib + 解除卡顿重载后消失 |
 | 热加载独立 Fiber 卸载（v0.9.2-p16） | **A 档真机点验**：带 apply 插件 gui-verify-plugin 连点两次「热加载」——15:58:08 首次加载成功（`[gui-verify-plugin] loaded at 2026-12-20T07:58:08.197Z`）；15:58:24 二次加载先「已卸载（旧 Fiber 副作用已 dispose）」再新 loaded，**无** `cannot get property "dispose" without inject`。修复改为 `ctx.plugin()` 独立 Fiber + `ctx.isolate(name,label)` 服务隔离，`fiber.dispose()` 卸载，绝不读 `Context.dispose`；单测 25/25（含独立 Fiber、isolate 命名、apply 抛错回滚） |
 | 带 apply 插件本地市场安装→激活→卸载闭环（v0.9.2-p17） | **A 档真机点验（与热加载共用同一套 Fiber 生命周期）**：mk-tiny 备份移出后点「计划安装」→ 确认卡 checksum 4488bf7e… →「确认安装（本地）」→ 日志「热加载成功」「事件[hot_reload]: {"plugin":"mk-tiny"}」「事件[library_installed]」「市场安装 mk-tiny@1.0.0（checksum 已校验）」；磁盘 `workspaces/mk-tiny` 四文件落盘 + `.versions/mk-tiny/2026-12-20T08-09-02-245Z` 与 `-251Z` 双快照；点本地库「移除」→ 日志「已卸载（旧 Fiber 副作用已 dispose）」「已卸装（保留 .versions 快照）」「事件[library_uninstalled]: {"plugin":"mk-tiny"}」；磁盘 workspace 删除、快照保留。安装激活/卸载 dispose 均走 `ctx.plugin()` 独立 Fiber（`fiber.dispose()`），与 p16 热加载同路径，无分叉 |
+| 远程市场真实 URL 端到端（v0.9.2-p18） | **A 档（本地 HTTP 模拟真实 URL；非公网真实市场）**：`fetchMarketIndex` 从 `http://127.0.0.1:<port>/market/index.json` 拉取索引 → `marketRemotePlan` 校验 entry/checksum → `installFromMarket` 下载 entry 原文落盘 → `installMarket` 走同一 `ctx.plugin(wrapper)` 激活 → 二次校验 sha256 通过；checksum 不匹配返回 412 且不落盘。`npm test` 34/34（含 2 个远程市场用例），p7 5/5、p8 9/9；真实公网市场需配置 `marketIndexUrl` 后接入 |
+| 事件总线（v0.9.2-p18） | **A 档（单测）**：`declareEventIO`/`emitEvent`/`onEvent`/`detectEventCycle`/`unregisterPluginEventsFull`；投递带 `{from,evt,payload}`、disposer 后停止、声明成环拒绝并返回 `A -> B -> A`、卸载清理监听/声明/emitter；`npm test` 3 个专用用例通过 |
+| 自进化保守闭环（v0.9.2-p18） | **A 档（单测）**：`src/selfevolution.ts` 默认 `sediment()` no-op（`explicit-trigger-required`），显式 `trigger:'manual'|'sessionEndOptIn'` 才聚合；`mergeSkills` 去重并保留冲突来源；`aggregateCrossSessions` 跨会话 facts 去重可复现；`adoptSuggestion` 只写 `.versions/templates/minimal/<stamp>/adopted-suggestion.md`，不改模板/插件源码；`npm test` 4/4 selfevolution + host 断言通过 |
 
 **B. 仅单测通过（GUI 按钮未点或结果不可见）**
 
 | 项 | 单测证据 | 未点/不可见原因 |
 |---|---|---|
-| 市场安装闭环（远程真正安装） | checksum 412 拒绝 + 拓扑 409 拒绝 + 安装激活（21 项单测） | 本地市场安装闭环已 A 档真机点验通过（见上表）；远程安装 POST /market/remote/install 受「未配置 marketIndexUrl」阻塞；配置真实 URL 后点「确认安装」可解锁 |
+| 市场安装闭环（远程真正安装） | 本地 HTTP 端到端（index → checksum → 落盘 → 激活）+ 412 拒绝（v0.9.2-p18 `npm test`） | 已由本地 HTTP 模拟真实 URL 升级为 A 档（见上表）；真实公网 remote 仍需配置 `marketIndexUrl` 后点「确认安装」 |
 | compose 编排结果 | 顺序正确 / 环拒绝 / 缺失提示（21 项单测） | 结果文本在虚拟化滚动容器，a11y 短 Text 不可见 |
 | 工作流 demo.yaml | 隔离单测 4 步全 ok，fail-early 失败即停 | 窗口被并行会话占用 |
 | 版本回滚 | 隔离单测：回滚前自动快照 + 覆盖正确 | 同上 |
-| 日志过滤 | 隔离单测：级别+关键词双通道过滤；代码完成，无缺口 | **B 档最终状态**：a11y 树对 CSS display:none 过滤行仍可见（探测手段限制，非功能失败）；换 DOM 检查（getComputedStyle display）或截图可解锁；不在「待办」档——无代码缺口，仅环境受限 |
-| 日志过滤最终状态 | B 档（环境受限），非待办、非 P9 真机 | 本行即最终口径，消除「待办/B 类」双挂矛盾 |
-| 远程市场端到端 | 本地 HTTP 服务真实拉取 index.json + sha256 校验 + 安装激活（P7-1 单测） | 无真实远程 URL 可用 |
+| 日志过滤 | 隔离单测：级别+关键词双通道过滤；代码完成，无缺口 | **C 档**：`getComputedStyle display` / DOM 取证在当前工具面不可用（浏览器 execute gate off、截图不可读）；a11y 对过滤行不可见不能替代 DOM 证据，不升 A |
+| 日志过滤最终状态 | C 档（取证通道受限），非待办、非 P9 真机 | 本行即最终口径，消除「待办/B 类」双挂矛盾；代码单测通过 |
+| 依赖图边渲染 | `depGraphSvg()` 单测通过（SVG 含 `<line>/<path>` 与 marker） | **C 档**：非 a11y 取证不可用（浏览器 execute gate off、截图不可读）；不把「单测 SVG 字符串含边」冒充 GUI 渲染证据 |
+| 远程市场端到端 | 本地 HTTP 服务真实拉取 index.json + sha256 校验 + 安装激活 | **已升 A 档（v0.9.2-p18，见上表，本地 HTTP 模拟真实 URL）** |
 | composeRuntime 事件契约 | emit→on 投递 / disposer 停止 / unregister 清理（P7-2 单测） | 无 GUI 入口 |
 | 经验合并冲突检测 | detectConflicts 同时间戳+类型+内容重复标记 conflict:true（P7-3 单测） | 无 GUI 入口 |
 | CI/CD 失败即停+自愈上限 | ciCdLoop fail-stop / startHealWatch disposer（P7-4/P7-5 单测） | 无 GUI 入口 |
 
 **C. 未验 / mock**
 
-- 远程市场真实 URL：网络未验（接口已留，远程安装显式 502，不静默失败）。
+- 远程市场真实公网 URL：需你提供可用 `marketIndexUrl`（当前无真实公网索引配置）；本地 HTTP 模拟真实 URL 的拉取→checksum→落盘→激活→二次校验已 A 档通过（v0.9.2-p18）。
+- fork 隔离后子会话驱动：当前工具面无 `sessionController.prompt` / `dsh_bus_send` 通道、HTTP 缺认证 token、CUA 截图不可用，无法让子会话跑新 turn 并取证；已有磁盘间接证据（子会话首行 `origin=side, isSeeded=true`、fork 后父消息 0 命中、独立目录与 `turnOpen`），**不伪造新 turn 或截图**。
+- 依赖图边渲染：DOM 查 SVG 内部 / 支持 image 的模型截图均不可用（浏览器 execute gate off、截图 `maxImageBytes` 失败），保持 C 档；仅 `depGraphSvg()` 单测。
+- 日志过滤：`getComputedStyle display` 取证不可用（浏览器 execute gate off），保持 C 档；a11y 行为（过滤后「无日志」）不等同 DOM 证据。
 - 子 Agent 通道：本会话无子 Agent 工具，真实摘要 provider 保持 [mock-provider] 标注，setSkillSummaryProvider(realFn) 接口就位——通道可用时一行替换，不绕开隔离直调模型。
-- 无 remote 未 push（本地 tag `v0.9.2-p17-apply-market-verify` 已对齐 HEAD；待配置 remote 后补 `git push origin main`、`git push origin v0.9.2-p17-apply-market-verify`、`gh release create v0.9.2-p17-apply-market-verify`，Release notes 用中文写清病灶/症状/改法/验证/安装）。
+- 无 remote 未 push（本地 tag `v0.9.2-p18-advanced-features-verify` 待提交后对齐 HEAD；待配置 remote 后补 `git push origin main`、`git push origin v0.9.2-p18-advanced-features-verify`、`gh release create v0.9.2-p18-advanced-features-verify`，Release notes 用中文写清病灶/症状/改法/验证/安装）。
 
 **未竟项（补点清单——独占窗口后按序点，不阻塞 v0.7.0-p7）**
 

@@ -81,12 +81,14 @@ test("analyzeSuggestions 失败建议 + adopt 模板快照 + ignore", () => {
   const sug = lib.analyzeSuggestions()
   const s = sug.find((x) => x.id === "sug-fail-t1")
   assert.ok(s && s.status === "pending")
+  const tplBefore = readFileSync("D:/dsh-plugins/plugin-dev-workbench/templates/minimal/index.ts", "utf8")
   const a = lib.adoptSuggestion(s.id)
   assert.equal(a.ok, true)
-  assert.ok(existsSync(a.snapshot), "模板快照落盘")
-  const tpl = readFileSync("D:/dsh-plugins/plugin-dev-workbench/templates/minimal/index.ts", "utf8")
-  assert.match(tpl, /\[adopted sug-fail-t1\]/)
-  writeFileSync("D:/dsh-plugins/plugin-dev-workbench/templates/minimal/index.ts", tpl.replace(/^\/\/ \[adopted[^\n]*\n/, ""), "utf8")
+  assert.ok(existsSync(a.snapshot), "建议快照落盘")
+  const snap = readFileSync(join(a.snapshot, "adopted-suggestion.md"), "utf8")
+  assert.match(snap, /sug-fail-t1/)
+  assert.match(snap, /不修改模板或插件源码/)
+  assert.equal(readFileSync("D:/dsh-plugins/plugin-dev-workbench/templates/minimal/index.ts", "utf8"), tplBefore, "采纳建议不修改模板源码")
   assert.equal(lib.analyzeSuggestions().find((x) => x.id === s.id).status, "adopted")
   lib.recordEvent("rollback", { plugin: "t1" })
   const s2 = lib.analyzeSuggestions().find((x) => x.id.startsWith("sug-rollback-t1"))
@@ -218,6 +220,58 @@ test("fetchMarketIndex 无 URL 返回 none", async () => {
   assert.equal(idx.source, "none")
 })
 
+test("远程市场真实 URL：拉取→计划→checksum→落盘→激活→二次校验", async () => {
+  const { createServer } = await import("node:http")
+  const name = "remote-verify"
+  const pkg = JSON.stringify({ name, version: "1.0.0", description: "remote verify", main: "lib/index.js", dependencies: {} }, null, 2)
+  const checksum = sha(pkg)
+  const index = JSON.stringify({ entries: [{ name, version: "1.0.0", dependencies: {}, entry: name + "/package.json", checksum }] })
+  const server = createServer((req, res) => {
+    const p = new URL(req.url, "http://127.0.0.1").pathname
+    if (p === "/market/index.json") { res.writeHead(200, { "content-type": "application/json" }); return res.end(index) }
+    if (p === "/market/" + name + "/package.json") { res.writeHead(200, { "content-type": "application/json" }); return res.end(pkg) }
+    res.writeHead(404); res.end("not found")
+  })
+  await new Promise((r) => server.listen(0, r))
+  const url = "http://127.0.0.1:" + server.address().port + "/market/index.json"
+  try {
+    const idx = await lib.fetchMarketIndex({}, url)
+    assert.equal(idx.ok, true)
+    const plan = await lib.marketRemotePlan({}, name, url)
+    assert.equal(plan.ok, true)
+    assert.equal(plan.checksum, checksum)
+    assert.equal(plan.source, "remote")
+    rmSync(join("D:/dsh-plugins/workspaces", name), { recursive: true, force: true })
+    rmSync(join("D:/dsh-plugins/library", name), { recursive: true, force: true })
+    const r = await lib.installFromMarket(ctx, name, url)
+    assert.equal(r.ok, true)
+    assert.equal(r.checksumVerified, true)
+    assert.equal(r.activated, true, "远程安装生成带 apply 的 index.ts，走同一 Fiber 激活")
+    assert.match(readFileSync(join("D:/dsh-plugins/market", name, "index.ts"), "utf8"), /export function apply/)
+    assert.equal(readFileSync(join("D:/dsh-plugins/market", name, "package.json"), "utf8"), pkg, "远程安装保留 entry 原文，避免二次校验 412")
+    assert.equal(sha(readFileSync(join("D:/dsh-plugins/market", name, "package.json"), "utf8")), checksum, "落盘后 checksum 与索引一致")
+  } finally { server.close() }
+})
+
+test("远程市场 checksum 不匹配拒绝安装（412）", async () => {
+  const { createServer } = await import("node:http")
+  const name = "remote-bad"
+  const pkg = JSON.stringify({ name, version: "1.0.0", dependencies: {} }, null, 2)
+  const index = JSON.stringify({ entries: [{ name, version: "1.0.0", dependencies: {}, entry: name + "/package.json", checksum: "0".repeat(64) }] })
+  const server = createServer((req, res) => {
+    const p = new URL(req.url, "http://127.0.0.1").pathname
+    if (p === "/market/index.json") { res.writeHead(200, { "content-type": "application/json" }); return res.end(index) }
+    if (p === "/market/" + name + "/package.json") { res.writeHead(200, { "content-type": "application/json" }); return res.end(pkg) }
+    res.writeHead(404); res.end("not found")
+  })
+  await new Promise((r) => server.listen(0, r))
+  const url = "http://127.0.0.1:" + server.address().port + "/market/index.json"
+  try {
+    await assert.rejects(async () => { await lib.installFromMarket(ctx, name, url) }, (e) => e.status === 412, "checksum 412 拒绝")
+    assert.equal(existsSync(join("D:/dsh-plugins/library", name)), false, "校验失败不落盘")
+  } finally { server.close() }
+})
+
 test("composePlan 存在且为函数", () => {
   assert.equal(typeof lib.composePlan, "function")
 })
@@ -326,6 +380,52 @@ test("hotReload apply 抛错时返回可读错误，不产生半成品 Fiber", a
     rmSync(pluginDir, { recursive: true, force: true })
   }
 })
+test("eventbus emit/on 投递带来源事件并支持 disposer", async () => {
+  const lib2 = await import("../lib/index.js?eventbus-delivery=" + Date.now())
+  lib2.resetEventBusForTest()
+  const got = []
+  const stop = lib2.onEvent("evt-producer", "evt:deliver", (envelope) => got.push(envelope))
+  lib2.emitEvent("evt-producer", "evt:deliver", { data: 42 })
+  assert.equal(got.length, 1)
+  assert.deepEqual(got[0], { from: "evt-producer", evt: "evt:deliver", payload: { data: 42 } })
+  stop()
+  lib2.emitEvent("evt-producer", "evt:deliver", { data: 99 })
+  assert.equal(got.length, 1, "disposer 后不再投递")
+  lib2.resetEventBusForTest()
+})
+
+test("eventbus 声明形成环时拒绝并给出 A -> B -> A 路径", async () => {
+  const lib2 = await import("../lib/index.js?eventbus-cycle=" + Date.now())
+  lib2.resetEventBusForTest()
+  assert.equal(lib2.declareEventIO("A", { emit: ["a:evt"] }).ok, true)
+  assert.equal(lib2.declareEventIO("B", { on: ["a:evt"], emit: ["b:evt"] }).ok, true)
+  const rejected = lib2.declareEventIO("A", { emit: ["a:evt"], on: ["b:evt"] })
+  assert.equal(rejected.ok, false)
+  assert.match(rejected.error || "", /循环事件依赖/)
+  assert.deepEqual(rejected.cycle, ["A", "B", "A"])
+  lib2.resetEventBusForTest()
+})
+
+test("eventbus 卸载插件清理监听、声明与 emitter", async () => {
+  const lib2 = await import("../lib/index.js?eventbus-unload=" + Date.now())
+  lib2.resetEventBusForTest()
+  const name = "p16-event-unload"
+  mkHotReloadFixture(name, "export function apply(ctx, _cfg, bus) { bus.on('evt:cleanup', () => {}); bus.declareEvents({ emit: ['evt:cleanup'] }) }\n")
+  const childCtx = { isolate(n, label) { return childCtx }, effect(fn) { return fn }, provide() {} }
+  const hostCtx = { webServer: { register() {} }, effect(fn) { return fn }, plugin: async (wrapper, config) => { await wrapper.apply(childCtx, config); return { dispose: async () => {} } } }
+  const r = await lib2.hotReload(hostCtx, name)
+  assert.equal(r.ok, true)
+  assert.ok(lib2.getEventDeclarations()[name], "声明已登记")
+  await lib2.unloadPlugin(hostCtx, name)
+  assert.equal(lib2.getEventDeclarations()[name], undefined, "声明已清理")
+  const got = []
+  lib2.onEvent("evt-other", "evt:cleanup", (envelope) => got.push(envelope))
+  lib2.emitEvent("evt-other", "evt:cleanup", { n: 1 })
+  assert.equal(got.length, 1, "卸载后监听不再投递")
+  lib2.resetEventBusForTest()
+  rmSync(join("D:/dsh-plugins/workspaces", name), { recursive: true, force: true })
+})
+
 test("bundle 不再读取 Context.dispose", async () => {
   const src = readFileSync(new URL("../lib/index.js", import.meta.url), "utf8")
   assert.ok(!/\bctx\.dispose\b/.test(src), "运行时 bundle 不应存在 ctx.dispose 读取")

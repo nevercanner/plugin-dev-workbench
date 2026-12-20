@@ -3,6 +3,7 @@
  *
  * src/index.ts        → lib/index.js
  * src/client/index.ts → lib/client.js
+ * src/selfevolution.ts → lib/selfevolution.js
  *
  * 策略：node ≥22.6（建议 24）原生 module.stripTypeScriptTypes —— AST 级类型擦除，
  * 不转译语法、不改语义、不会误伤三元冒号/对象冒号。无 typescript 依赖。
@@ -20,6 +21,7 @@ const ROOT = join(__dirname, '..')
 const PAIRS = [
   ['src/index.ts', 'lib/index.js'],
   ['src/client/index.ts', 'lib/client.js'],
+  ['src/selfevolution.ts', 'lib/selfevolution.js'],
 ]
 
 function build() {
