@@ -442,14 +442,15 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 - 成环拒绝：`declareEventIO("A",{emit:["a:evt"]})` ok → `declareEventIO("B",{on:["a:evt"],emit:["b:evt"]})` ok → `declareEventIO("A",{emit:["a:evt"],on:["b:evt"]})` 返回 `{ok:false, cycle:["A","B","A"], error:"循环事件依赖: A -> B -> A"}`。
 - 卸载清理：`npm test` 的「eventbus 卸载插件清理监听、声明与 emitter」用例通过（`unregisterPluginEventsFull` 后声明表 `{}`、旧监听不再投递）。
 - 修复（P23）：① `eventGraph` 预检纳入尚未提交的新声明；② `emitEvent` 只投递给 `key.endsWith(':'+evt)` 且 `name !== plugin` 的监听者。`npm test` 37/37 全绿。
-- 边界：本次为 host 形态（mock ctx + 假 req/res），未在桌面 GUI 点按钮触发——GUI 无事件总线入口。
+- 边界：证据为 host 进程内真机（真实 `lib.apply` + 注册的 dispatch 假 req/res），非桌面 GUI 按钮——GUI 无事件总线入口；本轮复跑另证：`emitEvent`→`onEvent` 收 `{from:"probe-emitter",evt:"probe:ping",payload:{n:7}}`；二次成环 `declareEventIO("cyc-y")` 返回 `{ok:false,cycle:["cyc-x","cyc-y","cyc-x"],error:"循环事件依赖: cyc-x -> cyc-y -> cyc-x"}`；`unregisterPluginEventsFull` 后 emit 不再到达（before/after=2/2）、disposer 仅停自己（只收 B）。
 
 ### B2 compose 运行时真机（升 A）
 
 - 修复：`composeRuntime` 原按 `plan.ok` 判失败，但 `composePlan` 契约为 `{order,cycle,missing}`（无 ok 字段）→ 恒返回 `缺失: `。改为按 `cycle.length || missing.length` 判失败。
 - host 形态实测（`POST /plugin-dev/api/compose/runtime`，`PDW_DATA_ROOT` 临时根）：正序 — `roots:["demo-a"]`（`demo-a` compose after `demo-b`）→ `{ok:true, order:["demo-b","demo-a"], steps:[{plugin:"demo-b",status:"ok"},{plugin:"demo-a",status:"ok"}]}`。
 - 循环拒绝 — `cyc-a`（dependencies `cyc-b` + compose after `cyc-b`）、`cyc-b`（compose after `cyc-a`）→ `{ok:false, order:[], steps:[], error:"循环: cyc-a -> cyc-b -> cyc-a"}`，不执行任何 step。
-- 备注：GUI「🔗 组合编排」面板因并行会话反复切换右侧栏未能稳定点验（a11y 读到 roots 已填、编排按钮 dispatch），本项证据为 host 形态真机复跑；函数导出与 HTTP 路由两条路径均实测。
+- GUI 正序点验（DSH 桌面窗口，2026-12-21 01:16 本地）：点「🔗 组合编排」→ roots 填 `mk-tiny,mk-after` → 点「编排」；a11y 树 500ms 内出现 `✓ 编排成功: mk-tiny → mk-after`（id 1329659）与两步 `ok`（1329660–1329663），/logs 新增 `emit: mk-tiny -> compose:start {…17:16:45.096Z…}`、`emit: mk-after -> compose:start {…17:16:45.097Z…}`（1329674/1329675/1329677/1329678）。循环用例同法填 `cyc-a,cyc-b`（测试 workspace 建 `cyc-a↔cyc-b` 互 compose.after，取证后已删），host 返回 `{ok:false, order:[], steps:[], error:"循环: cyc-a -> cyc-b -> cyc-a"}` 与 host probe 同文。
+- 已知瑕疵（未改）：① 失败分支 `composeRuntime` 只回 `error` 字符串不回 `cycle/missing` 数组，前端按数组渲染 → 循环/缺失时面板不显示原因（环路径见 host probe 与 /logs）；② 成功步骤 `steps[]` 无 `idx`，前端显示 `undefined. mk-tiny`（文案瑕疵）。
 
 ### B3 自进化保守闭环真机（升 A）
 
