@@ -246,3 +246,26 @@ test("ciCdLoop test+build 通过", async () => {
   assert.ok(r.steps[0].ok, "test step ok")
   assert.ok(r.steps[1].ok, "build step ok")
 })
+
+// p15: cordis Context 无 dispose 属性——export-only 插件（mk-after）安装后不应报
+// `cannot get property "dispose" without inject`；mock isolate 显式不提供 dispose，
+// 精确复现真实 cordis 代理行为。fixture 自包含（临时 workspaces 插件），运行后清理。
+test("hotReload export-only 插件（无 apply）不抛 dispose 错误", async () => {
+  const name = "p15-export-only"
+  const pluginDir = join("D:/dsh-plugins/workspaces", name)
+  mkdirSync(join(pluginDir, "lib"), { recursive: true })
+  writeFileSync(join(pluginDir, "lib/index.js"), "export const y = 2\n")
+  const hostileCtx = { webServer: { register() {} }, isolate: () => ({ marker: 'cordis-child' }), effect(fn) { return fn } }
+  let r
+  try {
+    const lib2 = await import("../lib/index.js?p15-dispose=" + Date.now())
+    r = await lib2.hotReload(hostileCtx, name)
+  } catch (err) {
+    assert.fail(`export-only 热加载不应抛错: ${err?.stack || err}`)
+  } finally {
+    rmSync(pluginDir, { recursive: true, force: true })
+  }
+  assert.equal(r?.ok, true)
+  assert.equal(r?.skipped, "no-apply")
+  assert.match(r?.url || "", /p15-export-only/, "返回 moduleUrl 用于诊断")
+})

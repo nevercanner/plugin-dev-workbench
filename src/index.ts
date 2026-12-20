@@ -99,7 +99,19 @@ function stripTs(src: string): string {
 
 /* ---------- 热加载核心 ---------- */
 const loaded = new Map<string, LoadedRecord>()
-async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown> = {}): Promise<{ ok: boolean; plugin: string; url: string }> {
+// cordis Context 没有公开的 dispose 属性：直接读 ctx.dispose 会触发框架代理的
+// `cannot get property "dispose" without inject`。isolate()/extend() 出来的 child
+// 与父 fiber 共享生命周期，也不能手动 fiber.dispose()（会误伤宿主插件）。
+// 只有显式提供自有 dispose 的对象（测试 mock / 自定义 scope）才安全调用。
+function safeDispose(ctx: any): void {
+  if (!ctx) return
+  try {
+    let dispose: any
+    try { dispose = ctx.dispose } catch { return }   // cordis Proxy：读不到即跳过
+    if (typeof dispose === 'function') dispose.call(ctx)
+  } catch {}
+}
+async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown> = {}): Promise<{ ok: boolean; plugin: string; url: string; skipped?: string }> {
   const { pdir } = lockPluginRel(plugin, null)
   snapshot(plugin)
   const srcTs = join(pdir, 'index.ts')
@@ -112,13 +124,17 @@ async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown>
   }
   if (!existsSync(outJs)) { const e: any = new Error('缺少可加载的 lib/index.js（或 index.ts）'); e.status = 400; throw e }
   await unloadPlugin(ctx, plugin)
-  const child = ctx.isolate()
+  // cordis isolate(name, label) 需要 name；无参调用会让插件 scope 命名为空。
+  const child = typeof ctx.isolate === 'function' ? ctx.isolate('workbench:' + plugin, plugin) : ctx
   const moduleUrl = pathToFileURL(outJs).href + '?t=' + Date.now()
   const mod: any = await import(moduleUrl)
   const apply = mod?.apply ?? mod?.default?.apply
   if (typeof apply !== 'function') {
-    child.dispose()
-    const e: any = new Error('插件未导出 apply 函数'); e.status = 400; throw e
+    safeDispose(child)
+    // export-only 模块（如 mk-after 的 `export const y = 2`）是合法的清单包，
+    // 只是无需 apply；返回 skipped 而不是抛错，避免安装后误报“热加载失败”。
+    lifecycle(plugin, '模块无 apply 导出，跳过运行时激活（export-only 插件）')
+    return { ok: true, plugin, url: moduleUrl, skipped: 'no-apply' }
   }
   let cfg: any = mod?.Config
   try { cfg = typeof cfg === 'function' ? cfg() : (cfg ?? {}) } catch { cfg = {} }
@@ -139,7 +155,7 @@ async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown>
     recordEvent('hot_reload', { plugin })
   } catch (err: any) {
     for (const level of Object.keys(original)) (console as any)[level] = original[level]
-    try { child.dispose() } catch {}
+    safeDispose(child)
     const e: any = new Error('加载失败: ' + String(err?.message ?? err)); e.status = 500
     lifecycle(plugin, '加载失败: ' + String(err?.message ?? err))
     recordEvent('reload_failed', { plugin, error: String(err?.message ?? err).slice(0, 200) })
@@ -152,7 +168,7 @@ async function unloadPlugin(ctx: any, plugin: string): Promise<boolean> {
   const rec = loaded.get(plugin)
   if (!rec) return false
   try { rec.consoleOff?.() } catch {}
-  try { rec.child?.dispose() } catch {}
+  safeDispose(rec.child)
   loaded.delete(plugin)
   lifecycle(plugin, '已卸载（旧 fiber 副作用已 dispose）')
   return true
@@ -242,7 +258,15 @@ async function installLibrary(ctx: any, name: string): Promise<{ ok: boolean; pl
   }
   snapshot(name)
   let activated = false
-  try { if (existsSync(join(dest, 'index.ts')) || existsSync(join(dest, 'lib', 'index.js'))) { await hotReload(ctx, name); activated = true } } catch (err) { lifecycle(name, '安装完成但热加载失败: ' + String(err?.message ?? err)) }
+  try { if (existsSync(join(dest, 'index.ts')) || existsSync(join(dest, 'lib', 'index.js'))) {
+    const reload = await hotReload(ctx, name)
+    if (reload?.skipped === 'no-apply') {
+      activated = true
+      lifecycle(name, '安装完成（export-only 插件，无需运行时激活）')
+    } else {
+      activated = true
+    }
+  } } catch (err) { lifecycle(name, '安装完成但热加载失败: ' + String(err?.message ?? err)) }
   lifecycle(name, '已从库安装' + (deps.length ? '（依赖 ' + deps.join(',') + '）' : '（无依赖）') + (activated ? ' 并已激活' : ''))
     recordEvent('library_installed', { plugin: name, deps: deps.join(',') })
   return { ok: true, plugin: name, files: treeOf(name), deps, activated }
@@ -737,7 +761,7 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
   ctx.effect(() => () => {
     for (const [p, rec] of [...loaded.entries()]) {
       try { rec.consoleOff?.() } catch {}
-      try { rec.child?.dispose() } catch {}
+      safeDispose(rec.child)
       loaded.delete(p)
     }
   }, 'plugin-dev-workbench: shutdown')
@@ -755,7 +779,7 @@ function safeJsonParse(raw: string): unknown { try { return JSON.parse(raw || '{
 
 /* ---------- 轻量类型（构建脚本擦除，仅 IDE 提示） ---------- */
 interface LogEntry { ts: string; level: string; source: string; message: string }
-interface LoadedRecord { child: { dispose(): void }; consoleOff: () => void; moduleUrl: string }
+interface LoadedRecord { child: any; consoleOff: () => void; moduleUrl: string }
 /* ================= P2：技能沉淀 / 技能库 / 自进化建议（host 侧，解锁后接真实子 Agent provider） ================= */
 
 const SKILLS_DIR = resolve('D:\\dsh-plugins\\.skills')
@@ -1239,7 +1263,7 @@ export function writeSkill(name: string, events: unknown[], provider?: SkillSumm
 }
 
 // 测试与外部消费的纯函数导出（不参与运行时装配）
-export { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, templateSummaryProvider, installLibrary, uninstallLibrary }
+export { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, templateSummaryProvider, installLibrary, uninstallLibrary, hotReload, safeDispose }
 
 
 /* ================= P3：远程/本地市场 + compose 编排 + 经验落盘合并 ================= */
