@@ -5,9 +5,13 @@ import fs, { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, exists
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createHash } from "node:crypto"
+/* 隔离根：import lib 之前设置 PDW_DATA_ROOT，所有读写都落在临时目录 */
+const DATA_ROOT = mkdtempSync(join(tmpdir(), "pdw-host-"))
+process.env.PDW_DATA_ROOT = DATA_ROOT
+process.on("exit", () => { try { rmSync(DATA_ROOT, { recursive: true, force: true }) } catch {} })
 const sha = (t) => createHash("sha256").update(t).digest("hex")
 const mkEntry = (name, extra) => {
-  const dir = join("D:/dsh-plugins/market", name)
+  const dir = join(DATA_ROOT, "market", name)
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   const pj = { name, version: "1.0.0", description: "测试条目", main: "lib/index.js", dependencies: {}, ...extra }
@@ -19,7 +23,20 @@ const mkEntry = (name, extra) => {
 const lib = await import("../lib/index.js")
 const ctx = { webServer: { register() {} }, effect(fn) { return fn }, plugin: async (wrapper, config) => { await wrapper.apply(ctx, config); return { dispose: async () => {} } }, loader: { import: async () => ({ apply: () => {} }) }, logger: { info() {}, warn() {}, error() {} } }
 await lib.apply(ctx)
-const SK = "D:/dsh-plugins/.skills"
+/* 夹具：临时根写 mk-tiny（带 apply）与 mk-after（export-only），格式与真实市场一致；只写 DATA_ROOT，不触碰真实数据 */
+const seedMarket = (name, extra = {}) => {
+  const dir = join(DATA_ROOT, "market", name)
+  mkdirSync(dir, { recursive: true })
+  const pj = { name, version: "1.0.0", description: "测试条目", main: "lib/index.js", dependencies: {}, ...extra }
+  writeFileSync(join(dir, "package.json"), JSON.stringify(pj, null, 2))
+  const ck = createHash("sha256").update(JSON.stringify(pj, null, 2), "utf8").digest("hex")
+  writeFileSync(join(dir, "market.json"), JSON.stringify({ name, version: "1.0.0", dependencies: {}, entry: "lib/index.js", checksum: ck }, null, 2))
+  writeFileSync(join(dir, "index.ts"), name === "mk-after" ? "export const y = 2\n" : "export function apply(ctx) { return () => {} }\nexport const z = 0\n")
+}
+seedMarket("mk-tiny")
+seedMarket("mk-after")
+
+const SK = join(DATA_ROOT, ".skills")
 const clean = (n) => rmSync(join(SK, n), { recursive: true, force: true })
 
 test("recordEvent 入内存 + JSONL 落盘", () => {
@@ -81,14 +98,14 @@ test("analyzeSuggestions 失败建议 + adopt 模板快照 + ignore", () => {
   const sug = lib.analyzeSuggestions()
   const s = sug.find((x) => x.id === "sug-fail-t1")
   assert.ok(s && s.status === "pending")
-  const tplBefore = readFileSync("D:/dsh-plugins/plugin-dev-workbench/templates/minimal/index.ts", "utf8")
+  const tplBefore = readFileSync(new URL("../templates/minimal/index.ts", import.meta.url), "utf8")
   const a = lib.adoptSuggestion(s.id)
   assert.equal(a.ok, true)
   assert.ok(existsSync(a.snapshot), "建议快照落盘")
   const snap = readFileSync(join(a.snapshot, "adopted-suggestion.md"), "utf8")
   assert.match(snap, /sug-fail-t1/)
   assert.match(snap, /不修改模板或插件源码/)
-  assert.equal(readFileSync("D:/dsh-plugins/plugin-dev-workbench/templates/minimal/index.ts", "utf8"), tplBefore, "采纳建议不修改模板源码")
+  assert.equal(readFileSync(new URL("../templates/minimal/index.ts", import.meta.url), "utf8"), tplBefore, "采纳建议不修改模板源码")
   assert.equal(lib.analyzeSuggestions().find((x) => x.id === s.id).status, "adopted")
   lib.recordEvent("rollback", { plugin: "t1" })
   const s2 = lib.analyzeSuggestions().find((x) => x.id.startsWith("sug-rollback-t1"))
@@ -113,25 +130,27 @@ test("marketList 扫描本地文件市场", () => {
 
 test("installMarket 安装并激活（checksum 校验通过）", async () => {
   mkEntry("mk-tiny", {})
-  rmSync(join("D:/dsh-plugins/workspaces", "mk-tiny"), { recursive: true, force: true })
-  rmSync(join("D:/dsh-plugins/library", "mk-tiny"), { recursive: true, force: true })
+  rmSync(join(DATA_ROOT, "workspaces", "mk-tiny"), { recursive: true, force: true })
+  rmSync(join(DATA_ROOT, "library", "mk-tiny"), { recursive: true, force: true })
   const r = await installMarket(ctx, "mk-tiny")
   assert.equal(r.ok, true)
   assert.ok(r.activated === true)
   assert.ok(r.checksumVerified === true)
-  assert.ok(existsSync(join("D:/dsh-plugins/library/mk-tiny/package.json")), "已复制到本地库")
+  assert.ok(existsSync(join(DATA_ROOT, "library/mk-tiny/package.json")), "已复制到本地库")
 })
 
 test("checksum 不匹配拒绝安装（412）", async () => {
   mkEntry("mk-bad", {})
-  const mf = JSON.parse(readFileSync(join("D:/dsh-plugins/market/mk-bad/market.json"), "utf8"))
+  const mf = JSON.parse(readFileSync(join(DATA_ROOT, "market/mk-bad/market.json"), "utf8"))
   mf.checksum = "0".repeat(64)
-  writeFileSync(join("D:/dsh-plugins/market/mk-bad/market.json"), JSON.stringify(mf), "utf8")
+  writeFileSync(join(DATA_ROOT, "market/mk-bad/market.json"), JSON.stringify(mf), "utf8")
   await assert.rejects(async () => { await installMarket(ctx, "mk-bad") }, (e) => e.status === 412, "应 412 拒绝")
-  rmSync(join("D:/dsh-plugins/market/mk-bad"), { recursive: true, force: true })
+  rmSync(join(DATA_ROOT, "market/mk-bad"), { recursive: true, force: true })
 })
 
 test("composePlan 拓扑 + compose 顺序（mk-tiny 在 mk-after 之前）", () => {
+  mkEntry("mk-after", { compose: [{ after: "mk-tiny", action: "start" }] })
+  mkEntry("mk-tiny", {})
   const r = composePlan(["mk-after"])
   assert.ok(Array.isArray(r.order))
   const i1 = r.order.indexOf("mk-tiny"), i2 = r.order.indexOf("mk-after")
@@ -143,15 +162,15 @@ test("composePlan 循环拒绝（compose 边成环）", () => {
   mkEntry("mk-loop-b", { compose: [{ after: "mk-loop-a", action: "start" }] })
   const r = composePlan(["mk-loop-a"])
   assert.ok(r.cycle.length >= 3, "环路径返回: " + JSON.stringify(r.cycle))
-  rmSync(join("D:/dsh-plugins/market/mk-loop-a"), { recursive: true, force: true })
-  rmSync(join("D:/dsh-plugins/market/mk-loop-b"), { recursive: true, force: true })
+  rmSync(join(DATA_ROOT, "market/mk-loop-a"), { recursive: true, force: true })
+  rmSync(join(DATA_ROOT, "market/mk-loop-b"), { recursive: true, force: true })
 })
 
 test("composePlan 缺失提示", () => {
   mkEntry("mk-after-missing", { compose: [{ after: "mk-missing-dep", action: "start" }] })
   const r = composePlan(["mk-after-missing"])
   assert.ok(r.missing.includes("mk-missing-dep"), "缺失节点在 missing 列表: " + JSON.stringify(r.missing))
-  rmSync(join("D:/dsh-plugins/market/mk-after-missing"), { recursive: true, force: true })
+  rmSync(join(DATA_ROOT, "market/mk-after-missing"), { recursive: true, force: true })
 })
 
 test("dedupeEvents 按 ts+type 去重", () => {
@@ -193,11 +212,11 @@ test("setSkillSummaryProvider 替换契约（真实摘要入正文）", async ()
   const r = await lib.generateSkillDoc({ name: "p3-provider-test", description: "d", tags: [], events: [] })
   assert.match(readFileSync(r.path, "utf8"), /真实子 Agent 摘要/)
   setSkillSummaryProvider(mockSummaryProvider)
-  rmSync(join("D:\dsh-plugins\.skills", "p3-provider-test"), { recursive: true, force: true })
+  rmSync(join(DATA_ROOT, ".skills", "p3-provider-test"), { recursive: true, force: true })
 })
 
 /* 清理临时市场条目与安装产物 */
-rmSync("D:/dsh-plugins/library/mk-tiny", { recursive: true, force: true })
+rmSync(join(DATA_ROOT, "library/mk-tiny"), { recursive: true, force: true })
 
 test("fetchMarketIndex 本地 HTTP 服务（真实拉取）", async () => {
   const { createServer } = await import("node:http")
@@ -241,15 +260,15 @@ test("远程市场真实 URL：拉取→计划→checksum→落盘→激活→�
     assert.equal(plan.ok, true)
     assert.equal(plan.checksum, checksum)
     assert.equal(plan.source, "remote")
-    rmSync(join("D:/dsh-plugins/workspaces", name), { recursive: true, force: true })
-    rmSync(join("D:/dsh-plugins/library", name), { recursive: true, force: true })
+    rmSync(join(DATA_ROOT, "workspaces", name), { recursive: true, force: true })
+    rmSync(join(DATA_ROOT, "library", name), { recursive: true, force: true })
     const r = await lib.installFromMarket(ctx, name, url)
     assert.equal(r.ok, true)
     assert.equal(r.checksumVerified, true)
     assert.equal(r.activated, true, "远程安装生成带 apply 的 index.ts，走同一 Fiber 激活")
-    assert.match(readFileSync(join("D:/dsh-plugins/market", name, "index.ts"), "utf8"), /export function apply/)
-    assert.equal(readFileSync(join("D:/dsh-plugins/market", name, "package.json"), "utf8"), pkg, "远程安装保留 entry 原文，避免二次校验 412")
-    assert.equal(sha(readFileSync(join("D:/dsh-plugins/market", name, "package.json"), "utf8")), checksum, "落盘后 checksum 与索引一致")
+    assert.match(readFileSync(join(DATA_ROOT, "market", name, "index.ts"), "utf8"), /export function apply/)
+    assert.equal(readFileSync(join(DATA_ROOT, "market", name, "package.json"), "utf8"), pkg, "远程安装保留 entry 原文，避免二次校验 412")
+    assert.equal(sha(readFileSync(join(DATA_ROOT, "market", name, "package.json"), "utf8")), checksum, "落盘后 checksum 与索引一致")
   } finally { server.close() }
 })
 
@@ -268,7 +287,7 @@ test("远程市场 checksum 不匹配拒绝安装（412）", async () => {
   const url = "http://127.0.0.1:" + server.address().port + "/market/index.json"
   try {
     await assert.rejects(async () => { await lib.installFromMarket(ctx, name, url) }, (e) => e.status === 412, "checksum 412 拒绝")
-    assert.equal(existsSync(join("D:/dsh-plugins/library", name)), false, "校验失败不落盘")
+    assert.equal(existsSync(join(DATA_ROOT, "library", name)), false, "校验失败不落盘")
   } finally { server.close() }
 })
 
@@ -278,7 +297,7 @@ test("composePlan 存在且为函数", () => {
 
 
 test("scanPluginCaps + routeByCaps 路由", () => {
-  const ws = join("D:/dsh-plugins/workspaces/cap-test")
+  const ws = join(DATA_ROOT, "workspaces/cap-test")
   fs.mkdirSync(join(ws, ".skills", "cap-test"), { recursive: true })
   fs.writeFileSync(join(ws, ".skills", "cap-test", "SKILL.md"),
     "---\nname: cap-test\ndescription: 能力路由测试\ncapabilities: [market, compose]\ntags: []\ncreated: 2026-12-19\n---\n# 能力路由\n", "utf8")
@@ -305,7 +324,7 @@ test("ciCdLoop test+build 通过", async () => {
 // `cannot get property "dispose" without inject`。热加载必须走独立 Fiber.dispose()，
 // export-only 插件无需 Fiber。以下用例精确复现 hostile ctx（无 dispose、无 isolate 也能跑）。
 function mkHotReloadFixture(name, source) {
-  const pluginDir = join("D:/dsh-plugins/workspaces", name)
+  const pluginDir = join(DATA_ROOT, "workspaces", name)
   mkdirSync(join(pluginDir, "lib"), { recursive: true })
   writeFileSync(join(pluginDir, "lib/index.js"), source)
   return pluginDir
@@ -327,6 +346,81 @@ test("hotReload export-only 插件（无 apply）不抛 dispose 错误", async (
   assert.equal(r?.skipped, "no-apply")
   assert.match(r?.url || "", /p16-export-only/, "返回 moduleUrl 用于诊断")
 })
+test("p20 installLibrary export-only：落盘+快照完成但 activated=false，skipped='no-apply' 不冒充激活成功", async () => {
+  const name = "p20-export-only"
+  const dir = join(DATA_ROOT, "market", name)
+  rmSync(dir, { recursive: true, force: true })
+  mkdirSync(dir, { recursive: true })
+  const pj = { name, version: "1.0.0", description: "测试条目", main: "lib/index.js", dependencies: {} }
+  writeFileSync(join(dir, "package.json"), JSON.stringify(pj, null, 2))
+  const ck = createHash("sha256").update(JSON.stringify(pj, null, 2), "utf8").digest("hex")
+  writeFileSync(join(dir, "market.json"), JSON.stringify({ name, version: "1.0.0", dependencies: {}, entry: "lib/index.js", checksum: ck }, null, 2))
+  writeFileSync(join(dir, "index.ts"), "export const y = 2\n")
+  const r = await lib.installMarket(ctx, name)
+  try {
+    assert.equal(r?.ok, true)
+    assert.equal(r?.checksumVerified, true)
+    assert.equal(r?.activated, false, "export-only 不得报 activated=true")
+    assert.equal(r?.skipped, "no-apply")
+    assert.equal(r?.skippedReason, "no-apply")
+    assert.ok(existsSync(join(DATA_ROOT, "workspaces", name, "index.ts")), "落盘存在")
+  } finally {
+    await lib.uninstallLibrary(ctx, name).catch(() => {})
+  }
+})
+test("p20 installLibrary apply 失败：activated=false 且 skippedReason 记录 apply-failed", async () => {
+  const name = "p20-apply-fail"
+  const dir = join(DATA_ROOT, "market", name)
+  rmSync(dir, { recursive: true, force: true })
+  mkdirSync(dir, { recursive: true })
+  const pj = { name, version: "1.0.0", description: "测试条目", main: "lib/index.js", dependencies: {} }
+  writeFileSync(join(dir, "package.json"), JSON.stringify(pj, null, 2))
+  const ck = createHash("sha256").update(JSON.stringify(pj, null, 2), "utf8").digest("hex")
+  writeFileSync(join(dir, "market.json"), JSON.stringify({ name, version: "1.0.0", dependencies: {}, entry: "lib/index.js", checksum: ck }, null, 2))
+  writeFileSync(join(dir, "index.ts"), "export function apply() { throw new Error('boom-p20') }\n")
+  const r = await lib.installMarket(ctx, name)
+  try {
+    assert.equal(r?.ok, true)
+    assert.equal(r?.activated, false, "apply 抛错不得报 activated=true")
+    assert.match(String(r?.skippedReason || ""), /apply-failed|plugin-create-failed/)
+  } finally {
+    await lib.uninstallLibrary(ctx, name).catch(() => {})
+  }
+})
+test("p20 rollbackTo(ctx,plugin,stamp)：回滚后重新激活并返回 activated=true；no-apply 回滚返回 activated=false", async () => {
+  const name = "p20-rollback"
+  const dir = join(DATA_ROOT, "market", name)
+  rmSync(dir, { recursive: true, force: true })
+  mkdirSync(dir, { recursive: true })
+  const pj = { name, version: "1.0.0", description: "测试条目", main: "lib/index.js", dependencies: {} }
+  writeFileSync(join(dir, "package.json"), JSON.stringify(pj, null, 2))
+  const ck = createHash("sha256").update(JSON.stringify(pj, null, 2), "utf8").digest("hex")
+  writeFileSync(join(dir, "market.json"), JSON.stringify({ name, version: "1.0.0", dependencies: {}, entry: "lib/index.js", checksum: ck }, null, 2))
+  writeFileSync(join(dir, "index.ts"), "export function apply() {}\n")
+  await lib.installMarket(ctx, name)
+  const snap = readdirSync(join(DATA_ROOT, "workspaces", ".versions", name)).sort().at(-1)
+  const r = await lib.rollbackTo(ctx, name, snap)
+  assert.equal(r?.ok, true)
+  assert.equal(r?.activated, true, "带回滚激活的 rollbackTo 应重新热加载")
+  await lib.uninstallLibrary(ctx, name).catch(() => {})
+
+  const name2 = "p20-rollback-noapply"
+  const dir2 = join(DATA_ROOT, "market", name2)
+  rmSync(dir2, { recursive: true, force: true })
+  mkdirSync(dir2, { recursive: true })
+  const pj2 = { name: name2, version: "1.0.0", description: "测试条目", main: "lib/index.js", dependencies: {} }
+  writeFileSync(join(dir2, "package.json"), JSON.stringify(pj2, null, 2))
+  const ck2 = createHash("sha256").update(JSON.stringify(pj2, null, 2), "utf8").digest("hex")
+  writeFileSync(join(dir2, "market.json"), JSON.stringify({ name: name2, version: "1.0.0", dependencies: {}, entry: "lib/index.js", checksum: ck2 }, null, 2))
+  writeFileSync(join(dir2, "index.ts"), "export const z = 1\n")
+  await lib.installMarket(ctx, name2)
+  const s2 = readdirSync(join(DATA_ROOT, "workspaces", ".versions", name2)).sort().at(-1)
+  const r2 = await lib.rollbackTo(ctx, name2, s2)
+  assert.equal(r2?.ok, true)
+  assert.equal(r2?.activated, false, "export-only 快照回滚不得报激活")
+  await lib.uninstallLibrary(ctx, name2).catch(() => {})
+})
+
 test("hotReload 有 apply 插件：走独立 Fiber + isolate(name,label)，卸载只 dispose Fiber", async () => {
   const name = "p16-with-apply"
   const pluginDir = mkHotReloadFixture(name, "export function apply(ctx) { globalThis.__p16Scope = ctx }\n")
@@ -423,7 +517,7 @@ test("eventbus 卸载插件清理监听、声明与 emitter", async () => {
   lib2.emitEvent("evt-other", "evt:cleanup", { n: 1 })
   assert.equal(got.length, 1, "卸载后监听不再投递")
   lib2.resetEventBusForTest()
-  rmSync(join("D:/dsh-plugins/workspaces", name), { recursive: true, force: true })
+  rmSync(join(DATA_ROOT, "workspaces", name), { recursive: true, force: true })
 })
 
 test("bundle 不再读取 Context.dispose", async () => {

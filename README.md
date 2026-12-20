@@ -2,6 +2,8 @@
 > 不再新增功能模块，只接受 bug 修复与验证补点。
 >
 > **v0.9.2-p19 文档修复（2026-12-20）**：v0.9.2-p18 提交误删的 README 头部导读段（简介 / 安装 / Tab 定位 / 功能表 / 工作台 UI 节）已从 p17 基线恢复，截断的「新建区」行补全为完整单句；p18 的 7 处功能与验证更新全部保留（只增不删，无内容丢失）。`npm test` 34/34 通过，工作树 clean。
+
+> **v0.9.2-p20 验收口径更正（2026-12-20）**：本次只修口径与隔离，不改功能范围。① **export-only 不再冒充激活成功**：`installLibrary`/`installMarket` 对无 `apply` 的清单包返回 `activated:false` + `skipped:'no-apply'` + `skippedReason:'no-apply'`，日志写「安装完成（export-only 插件，无需运行时激活）」「已从库安装…（export-only，未激活）」；带 `apply` 成功才 `activated:true`；`apply` 或 `ctx.plugin` 抛错时 `activated:false` 且 `skippedReason` 记录 `apply-failed:` / `plugin-create-failed:`（不再出现「安装失败却 activated=true」）。② **回滚后重新激活**：`rollbackTo(ctx, plugin, stamp)`（GUI 路由 `POST /rollback`）回滚文件后调 `hotReload` 重新加载，返回 `{ok,plugin,stamp,activated}`；export-only 返回 `activated:false`；旧签名 `rollbackTo(plugin,stamp)` 仅还原文件不激活。③ **测试隔离**：数据根可用 `PDW_DATA_ROOT` 覆盖（`dataRoot()`，默认仍是 `D:\dsh-plugins`）；`tests/host.test.mjs` 在 import 前设为临时目录，不再写真实 `workspaces/market/.versions`（此前每次 `npm test` 会用夹具覆写真实 `market/mk-tiny`、`market/mk-after` 的 `index.ts`，即 409/checksum 事故源）。`npm test` 现 37/37 通过（新增 p20 三条：export-only 不冒充激活、apply 失败 activated=false+原因、rollback 激活）。
 >
 > **v0.9.2-p18 验证补点（2026-12-20）**：高级愿景四项与 C 档远程市场补点完成。新增事件总线（声明/投递/环检测/卸载清理）、独立自进化模块（默认 no-op，显式 opt-in 才沉淀）、远程市场索引拉取与端点校验收敛；`adoptSuggestion` 改为只写建议快照，不再改插件源码。远程市场本地 HTTP 端到端测试拿到真凭据：拉取 index.json → sha256 校验 → 下载 entry → 落盘 → 激活 → 二次校验通过，checksum 不匹配 412 拒绝且不落盘；正式 `npm test` 34/34、p7 5/5、p8 9/9 全绿。fork 子会话驱动、依赖图边渲染像素级、日志过滤 computedStyle 三项仍保持 C 档（当前工具面无 prompt/截图/execute 凭据，不伪造新 turn 或 DOM 证据），已在三档表逐项标注。README 三档表、远程市场 A 档证据、fork 隔离语义与本地市场两类结果口径均已更新。
 >
@@ -243,9 +245,32 @@ better-sidebar 0.35.1 host 源码 `lib/index.js:29926-29929` 实证：官方 sid
 | 类型 | 判定 | 运行时行为 | 正确日志/状态口径 |
 |---|---|---|---|
 | 带 `apply` 导出（如 mk-tiny） | `typeof mod.apply === 'function'` | `ctx.plugin(wrapper)` 建独立 Fiber + `ctx.isolate(name,label)` 服务隔离，调用 `apply(ctx)` 激活；卸载走 `fiber.dispose()` 清理旧 Fiber 副作用 | `热加载成功` / `事件[hot_reload]` / `事件[library_installed]` / `已从库安装…并已激活`；卸载 `已卸载（旧 Fiber 副作用已 dispose）` + `已卸装（保留 .versions 快照）` + `事件[library_uninstalled]` |
-| export-only（如 mk-after） | 无 `apply` 导出 | 合法清单包，仅落盘与 `.versions` 快照，**不做运行时激活**（`skipped:'no-apply'`），不报错 | `模块无 apply 导出，跳过运行时激活（export-only 插件）` / `安装完成（export-only 插件，无需运行时激活）`；**不得**出现「已激活」字样 |
+| export-only（如 mk-after） | 无 `apply` 导出 | 合法清单包，仅落盘与 `.versions` 快照，**不做运行时激活**（`activated:false`、`skipped:'no-apply'`、`skippedReason:'no-apply'`），不报错 | `模块无 apply 导出，跳过运行时激活（export-only 插件）` / `安装完成（export-only 插件，无需运行时激活）` / `已从库安装…（export-only，未激活）`；**不得**出现「已激活」字样；API 返回 `activated:false` |
 
 两类共用同一套骨架：`hotReload` 统一走 `ctx.plugin(wrapper)` 独立 Fiber + `ctx.isolate(name,label)` 服务隔离（卸载走 `fiber.dispose()`，绝不读 `Context.dispose`；v0.9.2-p15 的 `safeDispose()` 已在 v0.9.2-p16 删除），带 apply 分支才进入 Fiber 生命周期。因此「带 apply 激活/卸载」与「export-only 跳过」不是两套实现，而是同一 `hotReload` 的分支结果。GUI 真机两路径均已点验（见三档表 A 档「本地市场真装闭环」与「带 apply 插件本地市场安装→激活→卸载闭环」）。
+
+**v0.9.2-p20 口径修正（实现与上表对齐）**：p17 的 README 曾写 export-only 跳过，但代码里 `installLibrary` 仍把 `skipped` 当成功置 `activated=true`；p20 已改为 `activated:false` + `skipped:\'no-apply\'` + `skippedReason:\'no-apply\'`，带 apply 成功才 `activated:true`；`apply`/`ctx.plugin` 抛错时 `activated:false` 且 `skippedReason` 记 `apply-failed:`/`plugin-create-failed:`。`rollbackTo(ctx,plugin,stamp)` 回滚后重新 `hotReload` 激活（export-only 返回 `activated:false`）。测试用 `PDW_DATA_ROOT` 指向临时目录，不再覆写真实 `market/*`（此前 `npm test` 覆写 `market/mk-tiny`、`market/mk-after` 的 `index.ts` 是 checksum 失配与 409 的根源）。
+
+### 安装落盘 / 激活加载分步（v0.9.2-p20）
+
+| 步骤 | 带 apply（如 mk-tiny） | export-only（如 mk-after） |
+|---|---|---|
+| checksum 校验（manifest vs package.json） | ✅ A（失败 412 拒绝且不落盘） | ✅ A（同） |
+| 复制到 library → 复制到 workspaces → 落盘 | ✅ A（四文件） | ✅ A（同） |
+| `.versions/<name>/<stamp>` 快照 | ✅ A（双时间戳） | ✅ A（同） |
+| 运行时激活 | ✅ A：`ctx.plugin(wrapper)` 独立 Fiber + `apply(ctx)` → `activated:true` | **不激活**：`activated:false` + `skipped:'no-apply'`，不报错（不是「激活成功」） |
+| 二次卸载 / 回滚 | ✅ A：`fiber.dispose()` 清理副作用（`已卸载（旧 Fiber 副作用已 dispose）`）；`rollbackTo(ctx,plugin,stamp)` 回滚后重新激活 `activated:true` | 回滚返回 `activated:false`（无 Fiber 可 dispose） |
+| 失败（apply/ctx.plugin 抛错） | `activated:false`，`skippedReason` 记 `apply-failed:` 或 `plugin-create-failed:`，日志「安装完成但热加载失败: …」 | — |
+
+### 备份避 409（本地市场重装前必做）
+
+`installLibrary` 遇到 `workspaces/<name>` 已存在会返回 409「工作区已有同名插件」。重装/升级同名本地市场插件前，先把旧工作区目录移到临时备份（不要删除，便于回退）：
+
+```powershell
+Move-Item D:\dsh-plugins\workspaces\<name> C:\Users\HUAWEI\AppData\Local\Temp\<name>-workspace-backup-<时间戳>
+```
+
+本仓库已做过的备份：`mk-after-workspace-backup-20261220-1508`、`mk-after-workspace-backup-20261220-154010`、`mk-after-workspace-before-p16-verify`、`mk-tiny-workspace-before-apply-install`。重装完成后工作区由新装内容重建，旧备份可保留作回退点。
 
 ## 验收状态
 
@@ -357,6 +382,15 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 | composeRuntime 事件契约 | emit→on 投递 / disposer 停止 / unregister 清理（P7-2 单测） | 无 GUI 入口 |
 | 经验合并冲突检测 | detectConflicts 同时间戳+类型+内容重复标记 conflict:true（P7-3 单测） | 无 GUI 入口 |
 | CI/CD 失败即停+自愈上限 | ciCdLoop fail-stop / startHealWatch disposer（P7-4/P7-5 单测） | 无 GUI 入口 |
+
+**C 档定性（v0.9.2-p20 固化，不再重复调查）**
+
+| 项 | 定性 | 已有证据 | 解锁步骤 |
+|---|---|---|---|
+| fork 后子会话驱动（新 turn） | **C 档，按磁盘间接证据已足够口径**：Sidechat 服务只有 `fork`/`archiveUnused` 两个 Remote；`SessionController.prompt` 在 app.asar @25190206（`prompt(request: SessionPromptRequest, signal)`，`request:{requestId,sessionId,mode:'queue' 或 'steer',content:PromptContentPart[]}`）但当前工具面无 `dsh_bus_send` 与认证 token，HTTP 401，截图不可用 | 磁盘：子会话首行 `origin=side, isSeeded=true`、`parentSession=session-0bcca6a6…`、`createdAt=1797747592344`；fork 后父消息 0 命中；子 `turnOpen=false` / 父 `turnOpen=true`；独立目录 `session-f03f1d28…` vs `session-0bcca6a6…` | 拿到认证 token 或 `dsh_bus_send` 工具后，向子会话发一条 `sessionController.prompt`，取证新增 turn 与日志 |
+| 远程市场真实公网 URL | **C 档，公网待配置**：本机 `marketIndexUrl` 为空（`~/.dsh/profiles/desktop/package.json`、`~/.dsh/super-injector/registry.json` 均无），远程安装 UI 显示拉取中/空；本地 HTTP 模拟真实 URL 的拉取→sha256→落盘→激活→412 拒绝已 A 档（v0.9.2-p18 `npm test`） | 本地 HTTP 端到端测试通过；UI 远程条目不可见 | 在 DSH 配置 `marketIndexUrl` 指向公网 index.json（含 `entry` 与 `checksum`），点远程市场刷新→计划安装→确认安装，验 checksum 与落盘 |
+| 依赖图边渲染像素级 | **C 档**：截图 `maxImageBytes` 失败、a11y 对 SVG 内部不可见 | `depGraphSvg()` 单测（SVG 含边+箭头+marker） | 换支持 image 的模型后 getScreenshot 取证 |
+| 日志过滤 computedStyle | **C 档**：浏览器 execute gate off、截图不可用 | 单测：级别+关键词过滤 | 同上 |
 
 **C. 未验 / mock**
 

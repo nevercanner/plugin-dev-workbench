@@ -6,6 +6,11 @@ import { join } from 'node:path'
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
+// 测试隔离：PDW_DATA_ROOT 指向临时目录，避免污染真实 D:\dsh-plugins
+const DATA_ROOT = mkdtempSync(join(tmpdir(), 'pdw-p7-'))
+process.env.PDW_DATA_ROOT = DATA_ROOT
+process.on('exit', () => { try { rmSync(DATA_ROOT, { recursive: true, force: true }) } catch {} })
+
 // Import host module
 const mod = await import('../lib/index.js')
 
@@ -81,7 +86,7 @@ test('P7-3: mergeSkillDocV2 conflict detection', async () => {
     { ts: '2026-01-01T00:00:00Z', type: 'plugin_created', payload: { plugin: 't1' } },
     { ts: '2026-01-01T00:00:01Z', type: 'hot_reload', payload: { plugin: 't1' } },
   ]
-  const skillDir = 'D:\\dsh-plugins\\.skills\\skill-conflict-test'
+  const skillDir = join(DATA_ROOT, '.skills', 'skill-conflict-test')
   if (fs.existsSync(skillDir)) fs.rmSync(skillDir, { recursive: true, force: true })
   const result = await mod.mergeSkillDocV2('skill-conflict-test', events, '测试摘要')
   assert.equal(result.ok, true)

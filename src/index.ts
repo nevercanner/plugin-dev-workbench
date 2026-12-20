@@ -22,7 +22,13 @@ export const description = '插件开发工作台：模板生成 / 文件读写 
 export const inject = ['webServer']
 
 const API_PREFIX = '/plugin-dev/api'
-const WORKSPACE = resolve('D:\\dsh-plugins\\workspaces')
+// 根目录可被 PDW_DATA_ROOT 覆盖（测试隔离用；生产/桌面端不设置，默认仍是 D:\dsh-plugins）。
+// dataRoot() 在模块加载时调用一次（import 之前设置 env 即生效）；测试在 import lib 前设置 PDW_DATA_ROOT。
+function dataRoot(): string {
+  const fromEnv = typeof process !== 'undefined' ? String(process.env?.PDW_DATA_ROOT ?? '').trim() : ''
+  return fromEnv ? resolve(fromEnv) : resolve('D:\\dsh-plugins')
+}
+const WORKSPACE = resolve(dataRoot(), 'workspaces')
 const VERSIONS_DIR = join(WORKSPACE, '.versions')
 const TEMPLATES = resolve('D:\\dsh-plugins\\plugin-dev-workbench\\templates')
 const CMD_WHITELIST = ['npm', 'pnpm', 'node']
@@ -99,6 +105,9 @@ function stripTs(src: string): string {
 
 /* ---------- 热加载核心 ---------- */
 const loaded = new Map<string, LoadedRecord>()
+// 每个插件最近一次热加载「未激活」的原因：no-apply（合法跳过）或 apply-failed/plugin-create-failed（失败）。
+// installLibrary 用它决定是否把 activated 标为 false 并回报 skipped/skippedReason，避免把失败写成已激活。
+const loadedSkippedReason = new Map<string, string>()
 // cordis Context 没有公开的 dispose 属性：读插件 Context 上的 "dispose" 会触发框架代理的
 // `cannot get property "dispose" without inject`。正确做法是用 ctx.plugin()
 // 为每个目标插件创建独立 Fiber，卸载/回滚走 fiber.dispose()——绝不读 Context.dispose。
@@ -108,7 +117,7 @@ async function disposeFiber(fiber: any): Promise<void> {
   if (!fiber) return
   try { await fiber.dispose?.() } catch {}
 }
-async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown> = {}): Promise<{ ok: boolean; plugin: string; url: string; skipped?: string }> {
+async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown> = {}): Promise<{ ok: boolean; plugin: string; url: string; skipped?: string; skippedReason?: string }> {
   const { pdir } = lockPluginRel(plugin, null)
   snapshot(plugin)
   const srcTs = join(pdir, 'index.ts')
@@ -173,6 +182,7 @@ async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown>
         const message = '加载失败: ' + String(err?.message ?? err)
         lifecycle(plugin, message)
         recordEvent('reload_failed', { plugin, error: String(err?.message ?? err).slice(0, 200) })
+        loadedSkippedReason.set(plugin, 'apply-failed: ' + String(err?.message ?? err))
         throw new Error(message)
       }
     },
@@ -183,9 +193,11 @@ async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown>
     fiber = await ctx.plugin(wrapper, {})
   } catch (err: any) {
     consoleOff()
+    loadedSkippedReason.set(plugin, 'plugin-create-failed: ' + String(err?.message ?? err))
     const e: any = new Error('加载失败: ' + String(err?.message ?? err)); e.status = 500
     throw e
   }
+  loadedSkippedReason.delete(plugin)
   loaded.set(plugin, { fiber, consoleOff, moduleUrl, disposers: wrapperDisposers })
   return { ok: true, plugin, url: moduleUrl }
 }
@@ -203,11 +215,11 @@ async function unloadPlugin(ctx: any, plugin: string): Promise<boolean> {
 }
 
 /* ---------- 本地库 / 依赖拓扑 / 工作流 / 回滚 / 依赖图（P1） ---------- */
-const LIBRARY = resolve('D:\\dsh-plugins\\library')
-const WORKFLOWS = resolve('D:\\dsh-plugins\\workflows')
+const LIBRARY = resolve(dataRoot(), 'library')
+const WORKFLOWS = resolve(dataRoot(), 'workflows')
 let _yaml: any = null
 async function loadYaml(raw: string): Promise<any> {
-  if (!_yaml) _yaml = await import('file:///D:/dsh-plugins/plugin-dev-workbench/src/vendor/js-yaml.mjs')
+  if (!_yaml) _yaml = await import(pathToFileURL('D:/dsh-plugins/plugin-dev-workbench/src/vendor/js-yaml.mjs').href)
   return _yaml.load(raw)
 }
 function libraryList(): string[] {
@@ -265,7 +277,7 @@ function listLibrary(): Array<Record<string, unknown>> {
     return { name: d, description: m?.description ?? '', version: m?.version ?? '0.0.0', dependencies: deps, installed: existsSync(join(WORKSPACE, d)) }
   })
 }
-async function installLibrary(ctx: any, name: string): Promise<{ ok: boolean; plugin: string; files: string[]; deps: string[]; activated: boolean }> {
+async function installLibrary(ctx: any, name: string): Promise<{ ok: boolean; plugin: string; files: string[]; deps: string[]; activated: boolean; skipped?: string; skippedReason?: string; error?: string }> {
   if (!NAME_RE.test(String(name ?? ''))) { const e: any = new Error('非法插件名'); e.status = 400; throw e }
   const src = join(LIBRARY, name)
   if (!existsSync(src) || !statSync(src).isDirectory()) { const e: any = new Error('库中无此插件: ' + name); e.status = 404; throw e }
@@ -286,18 +298,28 @@ async function installLibrary(ctx: any, name: string): Promise<{ ok: boolean; pl
   }
   snapshot(name)
   let activated = false
+  let skipped: string | undefined
+  let skippedReason: string | undefined
+  let error: string | undefined
   try { if (existsSync(join(dest, 'index.ts')) || existsSync(join(dest, 'lib', 'index.js'))) {
+    loadedSkippedReason.delete(name)
     const reload = await hotReload(ctx, name)
     if (reload?.skipped === 'no-apply') {
-      activated = true
+      // 合法清单包：落盘+快照完成，无运行时激活。activated 保持 false（跳过 ≠ 激活成功）。
+      skipped = 'no-apply'
+      skippedReason = 'no-apply'
       lifecycle(name, '安装完成（export-only 插件，无需运行时激活）')
-    } else {
+    } else if (reload?.ok) {
       activated = true
     }
-  } } catch (err) { lifecycle(name, '安装完成但热加载失败: ' + String(err?.message ?? err)) }
-  lifecycle(name, '已从库安装' + (deps.length ? '（依赖 ' + deps.join(',') + '）' : '（无依赖）') + (activated ? ' 并已激活' : ''))
-    recordEvent('library_installed', { plugin: name, deps: deps.join(',') })
-  return { ok: true, plugin: name, files: treeOf(name), deps, activated }
+  } } catch (err) {
+    error = String(err?.message ?? err)
+    skippedReason = loadedSkippedReason.get(name) ?? error
+    lifecycle(name, '安装完成但热加载失败: ' + error)
+  }
+  lifecycle(name, '已从库安装' + (deps.length ? '（依赖 ' + deps.join(',') + '）' : '（无依赖）') + (activated ? ' 并已激活' : skipped === 'no-apply' ? '（export-only，未激活）' : '（未激活）'))
+  recordEvent('library_installed', { plugin: name, deps: deps.join(','), activated })
+  return { ok: true, plugin: name, files: treeOf(name), deps, activated, ...(skipped ? { skipped } : {}), ...(skippedReason ? { skippedReason } : {}), ...(error ? { error } : {}) }
 }
 async function uninstallLibrary(ctx: any, name: string): Promise<{ ok: boolean; plugin: string }> {
   const { pdir } = lockPluginRel(name, null)
@@ -315,10 +337,16 @@ function versionsOf(plugin: string): string[] {
   if (!existsSync(vd)) return []
   return readdirSync(vd).sort().reverse()
 }
-function rollbackTo(plugin: string, stamp: string): { ok: boolean; plugin: string; stamp: string } {
+async function rollbackTo(ctxOrPlugin: any, stamp: string, maybeStamp?: string, opts: { activate?: boolean } = {}): Promise<{ ok: boolean; plugin: string; stamp: string; activated?: boolean; error?: string }> {
+  // 兼容两种签名：rollbackTo(plugin, stamp)（旧，不激活）与 rollbackTo(ctx, plugin, stamp)（GUI 路由，回滚后重新热加载）。
+  const hasCtx = ctxOrPlugin && typeof ctxOrPlugin === 'object' && maybeStamp !== undefined
+  const ctx = hasCtx ? ctxOrPlugin : null
+  const plugin = String(hasCtx ? stamp : ctxOrPlugin ?? '')
+  const which = String(hasCtx ? maybeStamp : stamp ?? '')
   const { pdir } = lockPluginRel(plugin, null)
-  const src = join(VERSIONS_DIR, plugin, stamp)
-  if (!existsSync(src) || !statSync(src).isDirectory()) { const e: any = new Error('快照不存在: ' + stamp); e.status = 404; throw e }
+  const src = join(VERSIONS_DIR, plugin, which)
+  if (!existsSync(src) || !statSync(src).isDirectory()) { const e: any = new Error('快照不存在: ' + which); e.status = 404; throw e }
+  // 回滚前先快照当前工作区态（回滚点本身也保留在 .versions）
   snapshot(plugin)
   for (const ent of readdirSync(pdir)) {
     if (ent === '.versions' || ent === '.git' || ent === 'node_modules') continue
@@ -329,9 +357,22 @@ function rollbackTo(plugin: string, stamp: string): { ok: boolean; plugin: strin
     if (statSync(sp).isDirectory()) cpSync(sp, join(pdir, ent), { recursive: true })
     else copyFileSync(sp, join(pdir, ent))
   }
-  lifecycle(plugin, '已回滚到快照 ' + stamp)
-    recordEvent('rollback', { plugin, stamp })
-  return { ok: true, plugin, stamp }
+  lifecycle(plugin, '已回滚到快照 ' + which)
+  recordEvent('rollback', { plugin, stamp: which })
+  let activated: boolean | undefined
+  let error: string | undefined
+  if (ctx && opts?.activate !== false) {
+    try {
+      const r = await hotReload(ctx, plugin)
+      activated = !!r?.ok && r?.skipped !== 'no-apply'
+      if (r?.skipped === 'no-apply') lifecycle(plugin, '回滚后未激活（export-only 插件，无需运行时激活）')
+    } catch (err: any) {
+      error = String(err?.message ?? err)
+      activated = false
+      lifecycle(plugin, '回滚后热加载失败: ' + error)
+    }
+  }
+  return { ok: true, plugin, stamp: which, ...(activated !== undefined ? { activated } : {}), ...(error ? { error } : {}) }
 }
 async function workflowExec(ctx: any, file: string): Promise<{ ok: boolean; name: string; steps: Array<Record<string, unknown>> }> {
   const wfPath = resolve(WORKFLOWS, String(file ?? ''))
@@ -823,7 +864,7 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
         if (part === '/plugins/snapshot') { const r = snapshot(body?.plugin); return send(200, { ok: !!r, path: r }) }
         if (part === '/library/install') { const r = await installLibrary(ctx, body?.name); return send(200, r) }
         if (part === '/library/uninstall') { const r = await uninstallLibrary(ctx, body?.name); return send(200, r) }
-        if (part === '/rollback') { const r = rollbackTo(body?.plugin, body?.stamp); return send(200, r) }
+        if (part === '/rollback') { const r = await rollbackTo(ctx, body?.plugin, body?.stamp); return send(200, r) }
         if (part === '/workflow') { const r = await workflowExec(ctx, body?.file); return send(200, r) }
 
         if (part === '/skills/events') return send(200, recordEvent(body?.type ?? 'manual', body?.payload ?? {}))
@@ -911,7 +952,7 @@ interface LogEntry { ts: string; level: string; source: string; message: string 
 interface LoadedRecord { fiber: any; consoleOff: () => void; moduleUrl: string; disposers: Array<() => void> }
 /* ================= P2：技能沉淀 / 技能库 / 自进化建议（host 侧，解锁后接真实子 Agent provider） ================= */
 
-const SKILLS_DIR = resolve('D:\\dsh-plugins\\.skills')
+const SKILLS_DIR = resolve(dataRoot(), '.skills')
 const HEAL_LOG = join(SKILLS_DIR, '_events', 'heal-log.jsonl')
 const EVENTS_DIR = join(SKILLS_DIR, '_events')
 const SKILL_EVENT_CAP = 500
@@ -961,7 +1002,7 @@ async function fetchMarketIndex(ctx: any, url?: string): Promise<{ ok: boolean; 
   }
 }
 
-async function installFromMarket(ctx: any, name: string, indexUrl?: string): Promise<{ ok: boolean; plugin: string; checksumVerified: boolean; activated: boolean; deps: string[]; compose?: Array<{ after: string; action: string }> }> {
+async function installFromMarket(ctx: any, name: string, indexUrl?: string): Promise<{ ok: boolean; plugin: string; checksumVerified: boolean; activated: boolean; skipped?: string; skippedReason?: string; error?: string; deps: string[]; compose?: Array<{ after: string; action: string }> }> {
   if (!NAME_RE.test(String(name ?? ''))) { const e: any = new Error('非法插件名'); e.status = 400; throw e }
   const plan = await marketRemotePlan(ctx, name, indexUrl)
   if (!plan.ok) { const e: any = new Error(plan.error ?? '远程索引不可用'); e.status = plan.status === 'timeout' ? 504 : plan.status === 'not-found' ? 404 : 502; throw e }
@@ -1417,11 +1458,11 @@ export function writeSkill(name: string, events: unknown[], provider?: SkillSumm
 }
 
 // 测试与外部消费的纯函数导出（不参与运行时装配）
-export { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, templateSummaryProvider, installLibrary, uninstallLibrary, hotReload, unloadPlugin, disposeFiber }
+export { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, templateSummaryProvider, installLibrary, uninstallLibrary, hotReload, unloadPlugin, disposeFiber, rollbackTo }
 
 
 /* ================= P3：远程/本地市场 + compose 编排 + 经验落盘合并 ================= */
-const MARKET_DIR = resolve('D:\\dsh-plugins\\market')
+const MARKET_DIR = resolve(dataRoot(), 'market')
 function sha256Text(s: string): string {
   return createHash('sha256').update(s, 'utf8').digest('hex')
 }
@@ -1456,14 +1497,14 @@ function verifyChecksum(pkgDir: string, expected: string): boolean {
   return actual === String(expected ?? '').toLowerCase()
 }
 
-async function installMarket(ctx: any, name: string, remoteUrl?: string): Promise<{ ok: boolean; plugin: string; version: string; checksumVerified: boolean; activated: boolean }> {
+async function installMarket(ctx: any, name: string, remoteUrl?: string): Promise<{ ok: boolean; plugin: string; version: string; checksumVerified: boolean; activated: boolean; skipped?: string; skippedReason?: string; error?: string }> {
   if (!NAME_RE.test(String(name ?? ''))) { const e: any = new Error('非法插件名'); e.status = 400; throw e }
   let entry = null as Record<string, any> | null
   let pkgDir = ''
   if (remoteUrl) {
     // 远程入口统一走 installFromMarket：同一索引、同一 checksum 口径，避免二次校验把原文重写成 412。
     const r = await installFromMarket(ctx, name, remoteUrl)
-    return { ok: true, plugin: name, version: String(entry?.version ?? ''), checksumVerified: true, activated: !!r.activated }
+    return { ok: true, plugin: name, version: String(entry?.version ?? ''), checksumVerified: true, activated: !!r.activated, ...(r.skipped ? { skipped: r.skipped } : {}), ...(r.skippedReason ? { skippedReason: r.skippedReason } : {}), ...(r.error ? { error: r.error } : {}) }
   } else {
     pkgDir = join(MARKET_DIR, name)
     entry = readMarketManifest(pkgDir)
@@ -1491,7 +1532,7 @@ async function installMarket(ctx: any, name: string, remoteUrl?: string): Promis
   const r = await installLibrary(ctx, name)
   lifecycle('market', '市场安装 ' + name + '@' + String(entry.version ?? '0.0.0') + '（checksum 已校验）')
   recordEvent('market_installed', { plugin: name, version: String(entry.version ?? '0.0.0'), source: 'market' })
-  return { ok: true, plugin: name, version: String(entry.version ?? '0.0.0'), checksumVerified: true, activated: !!r.activated }
+  return { ok: true, plugin: name, version: String(entry.version ?? '0.0.0'), checksumVerified: true, activated: !!r.activated, ...(r.skipped ? { skipped: r.skipped } : {}), ...(r.skippedReason ? { skippedReason: r.skippedReason } : {}), ...(r.error ? { error: r.error } : {}) }
 }
 /* compose 编排（加载期）：manifest 增加 compose: [{after: B, action: ...}]
  * 语义：B 必须先于本插件加载；action ∈ start|reload|exec（加载期只保证顺序，不触发运行时动作）
