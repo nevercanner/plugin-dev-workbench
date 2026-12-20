@@ -4,7 +4,7 @@
  *   1. /plugin-dev/api 前缀路由（webServer）——工作台唯一数据面。
  *   2. 工作区沙箱：所有文件操作锁定在 D:\dsh-plugins\workspaces 内。
  *   3. 命令执行：白名单 [npm, pnpm, node]，cwd 锁定插件目录。
- *   4. 热加载：版本快照 → 轻量 TS→JS → ctx.isolate 子上下文装载 → 卸载整体 dispose。
+ *   4. 热加载：版本快照 → 轻量 TS→JS → ctx.plugin() 独立 Fiber + isolate 服务隔离 → Fiber.dispose() 卸载。
  *   5. 调试日志：环形缓冲。
  * 硬性规则：inject 只声明 ['webServer']；前缀唯一；副作用都在 effect disposer 清理。
  *
@@ -99,17 +99,14 @@ function stripTs(src: string): string {
 
 /* ---------- 热加载核心 ---------- */
 const loaded = new Map<string, LoadedRecord>()
-// cordis Context 没有公开的 dispose 属性：直接读 ctx.dispose 会触发框架代理的
-// `cannot get property "dispose" without inject`。isolate()/extend() 出来的 child
-// 与父 fiber 共享生命周期，也不能手动 fiber.dispose()（会误伤宿主插件）。
-// 只有显式提供自有 dispose 的对象（测试 mock / 自定义 scope）才安全调用。
-function safeDispose(ctx: any): void {
-  if (!ctx) return
-  try {
-    let dispose: any
-    try { dispose = ctx.dispose } catch { return }   // cordis Proxy：读不到即跳过
-    if (typeof dispose === 'function') dispose.call(ctx)
-  } catch {}
+// cordis Context 没有公开的 dispose 属性：读插件 Context 上的 "dispose" 会触发框架代理的
+// `cannot get property "dispose" without inject`。正确做法是用 ctx.plugin()
+// 为每个目标插件创建独立 Fiber，卸载/回滚走 fiber.dispose()——绝不读 Context.dispose。
+// ctx.isolate(name, label) 只创建服务隔离作用域，与父 fiber 共享生命周期，
+// 因此不能直接 dispose isolate child，必须挂到独立 plugin fiber 上。
+async function disposeFiber(fiber: any): Promise<void> {
+  if (!fiber) return
+  try { await fiber.dispose?.() } catch {}
 }
 async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown> = {}): Promise<{ ok: boolean; plugin: string; url: string; skipped?: string }> {
   const { pdir } = lockPluginRel(plugin, null)
@@ -124,15 +121,12 @@ async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown>
   }
   if (!existsSync(outJs)) { const e: any = new Error('缺少可加载的 lib/index.js（或 index.ts）'); e.status = 400; throw e }
   await unloadPlugin(ctx, plugin)
-  // cordis isolate(name, label) 需要 name；无参调用会让插件 scope 命名为空。
-  const child = typeof ctx.isolate === 'function' ? ctx.isolate('workbench:' + plugin, plugin) : ctx
   const moduleUrl = pathToFileURL(outJs).href + '?t=' + Date.now()
   const mod: any = await import(moduleUrl)
   const apply = mod?.apply ?? mod?.default?.apply
   if (typeof apply !== 'function') {
-    safeDispose(child)
     // export-only 模块（如 mk-after 的 `export const y = 2`）是合法的清单包，
-    // 只是无需 apply；返回 skipped 而不是抛错，避免安装后误报“热加载失败”。
+    // 只是无需 apply；不创建 Fiber、不触碰任何 dispose，返回 skipped 而非误报失败。
     lifecycle(plugin, '模块无 apply 导出，跳过运行时激活（export-only 插件）')
     return { ok: true, plugin, url: moduleUrl, skipped: 'no-apply' }
   }
@@ -147,30 +141,50 @@ async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown>
       ;(original as any)[level].apply(console, args)
     }
   }
-  Object.assign(console, interceptor)
-  let disposed = false
-  try {
-    await apply(child, cfg)
-    lifecycle(plugin, '热加载成功')
-    recordEvent('hot_reload', { plugin })
-  } catch (err: any) {
-    for (const level of Object.keys(original)) (console as any)[level] = original[level]
-    safeDispose(child)
-    const e: any = new Error('加载失败: ' + String(err?.message ?? err)); e.status = 500
-    lifecycle(plugin, '加载失败: ' + String(err?.message ?? err))
-    recordEvent('reload_failed', { plugin, error: String(err?.message ?? err).slice(0, 200) })
+  const consoleOff = () => { for (const level of Object.keys(original)) (console as any)[level] = original[level] }
+  if (typeof ctx.plugin !== 'function') {
+    const e: any = new Error('宿主未提供 ctx.plugin()，无法为插件 ' + plugin + ' 建立独立 Fiber'); e.status = 500
     throw e
   }
-  loaded.set(plugin, { child, consoleOff: () => { for (const l of Object.keys(original)) (console as any)[l] = original[l] }, moduleUrl })
+  // ctx.plugin() 创建独立 Fiber；wrapper 的 apply 在该 Fiber 自己的 Context 中运行。
+  // isolate(name, label) 只做服务隔离，与 Fiber 共享生命周期；卸载一律 fiber.dispose()，
+  // 绝不读 Context.dispose，也绝不 dispose 宿主的 ctx.fiber。
+  const wrapper = {
+    name: 'workbench:' + plugin,
+    apply: async (childCtx: any, _cfg: any) => {
+      const scope = typeof childCtx.isolate === 'function' ? childCtx.isolate('workbench:' + plugin, plugin) : childCtx
+      try {
+        await apply(scope, cfg)
+        lifecycle(plugin, '热加载成功')
+        recordEvent('hot_reload', { plugin })
+      } catch (err: any) {
+        consoleOff()
+        const message = '加载失败: ' + String(err?.message ?? err)
+        lifecycle(plugin, message)
+        recordEvent('reload_failed', { plugin, error: String(err?.message ?? err).slice(0, 200) })
+        throw new Error(message)
+      }
+    },
+  }
+  Object.assign(console, interceptor)
+  let fiber: any
+  try {
+    fiber = await ctx.plugin(wrapper, {})
+  } catch (err: any) {
+    consoleOff()
+    const e: any = new Error('加载失败: ' + String(err?.message ?? err)); e.status = 500
+    throw e
+  }
+  loaded.set(plugin, { fiber, consoleOff, moduleUrl })
   return { ok: true, plugin, url: moduleUrl }
 }
 async function unloadPlugin(ctx: any, plugin: string): Promise<boolean> {
   const rec = loaded.get(plugin)
   if (!rec) return false
   try { rec.consoleOff?.() } catch {}
-  safeDispose(rec.child)
+  await disposeFiber(rec.fiber)
   loaded.delete(plugin)
-  lifecycle(plugin, '已卸载（旧 fiber 副作用已 dispose）')
+  lifecycle(plugin, '已卸载（旧 Fiber 副作用已 dispose）')
   return true
 }
 
@@ -761,7 +775,7 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
   ctx.effect(() => () => {
     for (const [p, rec] of [...loaded.entries()]) {
       try { rec.consoleOff?.() } catch {}
-      safeDispose(rec.child)
+      void disposeFiber(rec.fiber)
       loaded.delete(p)
     }
   }, 'plugin-dev-workbench: shutdown')
@@ -779,7 +793,7 @@ function safeJsonParse(raw: string): unknown { try { return JSON.parse(raw || '{
 
 /* ---------- 轻量类型（构建脚本擦除，仅 IDE 提示） ---------- */
 interface LogEntry { ts: string; level: string; source: string; message: string }
-interface LoadedRecord { child: any; consoleOff: () => void; moduleUrl: string }
+interface LoadedRecord { fiber: any; consoleOff: () => void; moduleUrl: string }
 /* ================= P2：技能沉淀 / 技能库 / 自进化建议（host 侧，解锁后接真实子 Agent provider） ================= */
 
 const SKILLS_DIR = resolve('D:\\dsh-plugins\\.skills')
@@ -1263,7 +1277,7 @@ export function writeSkill(name: string, events: unknown[], provider?: SkillSumm
 }
 
 // 测试与外部消费的纯函数导出（不参与运行时装配）
-export { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, templateSummaryProvider, installLibrary, uninstallLibrary, hotReload, safeDispose }
+export { recordEvent, events, scanSkillLibrary, analyzeSuggestions, adoptSuggestion, ignoreSuggestion, createPlugin, templateSummaryProvider, installLibrary, uninstallLibrary, hotReload, unloadPlugin, disposeFiber }
 
 
 /* ================= P3：远程/本地市场 + compose 编排 + 经验落盘合并 ================= */

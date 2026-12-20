@@ -17,7 +17,7 @@ const mkEntry = (name, extra) => {
   writeFileSync(join(dir, "index.ts"), "export function apply(ctx) { return () => {} }\nexport const z = 0\n")
 }
 const lib = await import("../lib/index.js")
-const ctx = { webServer: { register() {} }, isolate: () => ({ dispose() {} }), effect(fn) { return fn }, loader: { import: async () => ({ apply: () => {} }) }, logger: { info() {}, warn() {}, error() {} } }
+const ctx = { webServer: { register() {} }, effect(fn) { return fn }, plugin: async (wrapper, config) => { await wrapper.apply(ctx, config); return { dispose: async () => {} } }, loader: { import: async () => ({ apply: () => {} }) }, logger: { info() {}, warn() {}, error() {} } }
 await lib.apply(ctx)
 const SK = "D:/dsh-plugins/.skills"
 const clean = (n) => rmSync(join(SK, n), { recursive: true, force: true })
@@ -247,18 +247,22 @@ test("ciCdLoop test+build 通过", async () => {
   assert.ok(r.steps[1].ok, "build step ok")
 })
 
-// p15: cordis Context 无 dispose 属性——export-only 插件（mk-after）安装后不应报
-// `cannot get property "dispose" without inject`；mock isolate 显式不提供 dispose，
-// 精确复现真实 cordis 代理行为。fixture 自包含（临时 workspaces 插件），运行后清理。
-test("hotReload export-only 插件（无 apply）不抛 dispose 错误", async () => {
-  const name = "p15-export-only"
+// p15/p16: cordis Context 无公开 dispose 属性——读 ctx.dispose 会抛
+// `cannot get property "dispose" without inject`。热加载必须走独立 Fiber.dispose()，
+// export-only 插件无需 Fiber。以下用例精确复现 hostile ctx（无 dispose、无 isolate 也能跑）。
+function mkHotReloadFixture(name, source) {
   const pluginDir = join("D:/dsh-plugins/workspaces", name)
   mkdirSync(join(pluginDir, "lib"), { recursive: true })
-  writeFileSync(join(pluginDir, "lib/index.js"), "export const y = 2\n")
-  const hostileCtx = { webServer: { register() {} }, isolate: () => ({ marker: 'cordis-child' }), effect(fn) { return fn } }
+  writeFileSync(join(pluginDir, "lib/index.js"), source)
+  return pluginDir
+}
+test("hotReload export-only 插件（无 apply）不抛 dispose 错误", async () => {
+  const name = "p16-export-only"
+  const pluginDir = mkHotReloadFixture(name, "export const y = 2\n")
+  const hostileCtx = { webServer: { register() {} }, effect(fn) { return fn } }
   let r
   try {
-    const lib2 = await import("../lib/index.js?p15-dispose=" + Date.now())
+    const lib2 = await import("../lib/index.js?p16-export=" + Date.now())
     r = await lib2.hotReload(hostileCtx, name)
   } catch (err) {
     assert.fail(`export-only 热加载不应抛错: ${err?.stack || err}`)
@@ -267,5 +271,64 @@ test("hotReload export-only 插件（无 apply）不抛 dispose 错误", async (
   }
   assert.equal(r?.ok, true)
   assert.equal(r?.skipped, "no-apply")
-  assert.match(r?.url || "", /p15-export-only/, "返回 moduleUrl 用于诊断")
+  assert.match(r?.url || "", /p16-export-only/, "返回 moduleUrl 用于诊断")
+})
+test("hotReload 有 apply 插件：走独立 Fiber + isolate(name,label)，卸载只 dispose Fiber", async () => {
+  const name = "p16-with-apply"
+  const pluginDir = mkHotReloadFixture(name, "export function apply(ctx) { globalThis.__p16Scope = ctx }\n")
+  const calls = { plugin: [], isolate: [], dispose: [] }
+  const fiber = {
+    dispose: async () => { calls.dispose.push(1) },
+    await: async () => fiber,
+  }
+  const childCtx = {
+    isolate(name, label) { calls.isolate.push([name, label]); return childCtx },
+    effect(fn) { return fn },
+  }
+  const hostCtx = {
+    webServer: { register() {} },
+    effect(fn) { return fn },
+    plugin: async (wrapper, config) => {
+      calls.plugin.push([wrapper.name, config])
+      await wrapper.apply(childCtx, config)
+      return fiber
+    },
+  }
+  const lib2 = await import("../lib/index.js?p16-fiber=" + Date.now())
+  try {
+    const r = await lib2.hotReload(hostCtx, name)
+    assert.equal(r.ok, true)
+    assert.equal(calls.plugin.length, 1)
+    assert.deepEqual(calls.isolate[0], ["workbench:p16-with-apply", "p16-with-apply"])
+    assert.equal(globalThis.__p16Scope, childCtx)
+    const un = await lib2.unloadPlugin(hostCtx, name)
+    assert.equal(un, true)
+    assert.deepEqual(calls.dispose, [1])
+    assert.equal(calls.plugin[0][0], "workbench:p16-with-apply")
+  } finally {
+    rmSync(pluginDir, { recursive: true, force: true })
+    delete globalThis.__p16Scope
+  }
+})
+test("hotReload apply 抛错时返回可读错误，不产生半成品 Fiber", async () => {
+  const name = "p16-throws"
+  const pluginDir = mkHotReloadFixture(name, "export function apply() { throw new Error('boom-from-plugin') }\n")
+  const childCtx = { isolate(name, label) { return childCtx }, effect(fn) { return fn } }
+  const hostCtx = {
+    webServer: { register() {} },
+    effect(fn) { return fn },
+    plugin: async (wrapper, config) => { await wrapper.apply(childCtx, config); return { dispose: async () => {} } },
+  }
+  const lib2 = await import("../lib/index.js?p16-throw=" + Date.now())
+  try {
+    await assert.rejects(() => lib2.hotReload(hostCtx, name), /加载失败: boom-from-plugin/)
+  } finally {
+    rmSync(pluginDir, { recursive: true, force: true })
+  }
+})
+test("bundle 不再读取 Context.dispose", async () => {
+  const src = readFileSync(new URL("../lib/index.js", import.meta.url), "utf8")
+  assert.ok(!/\bctx\.dispose\b/.test(src), "运行时 bundle 不应存在 ctx.dispose 读取")
+  assert.ok(!/\bsafeDispose\b/.test(src), "运行时 bundle 不应存在 safeDispose 残留")
+  assert.ok(/disposeFiber/.test(src), "运行时 bundle 应导出 disposeFiber")
 })
