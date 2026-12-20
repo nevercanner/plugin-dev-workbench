@@ -365,7 +365,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 | 带 apply 插件本地市场安装→激活→卸载闭环（v0.9.2-p17） | **A 档真机点验（与热加载共用同一套 Fiber 生命周期）**：mk-tiny 备份移出后点「计划安装」→ 确认卡 checksum 4488bf7e… →「确认安装（本地）」→ 日志「热加载成功」「事件[hot_reload]: {"plugin":"mk-tiny"}」「事件[library_installed]」「市场安装 mk-tiny@1.0.0（checksum 已校验）」；磁盘 `workspaces/mk-tiny` 四文件落盘 + `.versions/mk-tiny/2026-12-20T08-09-02-245Z` 与 `-251Z` 双快照；点本地库「移除」→ 日志「已卸载（旧 Fiber 副作用已 dispose）」「已卸装（保留 .versions 快照）」「事件[library_uninstalled]: {"plugin":"mk-tiny"}」；磁盘 workspace 删除、快照保留。安装激活/卸载 dispose 均走 `ctx.plugin()` 独立 Fiber（`fiber.dispose()`），与 p16 热加载同路径，无分叉 |
 | 远程市场真实 URL 端到端（v0.9.2-p18） | **A 档（本地 HTTP 模拟真实 URL；非公网真实市场）**：`fetchMarketIndex` 从 `http://127.0.0.1:<port>/market/index.json` 拉取索引 → `marketRemotePlan` 校验 entry/checksum → `installFromMarket` 下载 entry 原文落盘 → `installMarket` 走同一 `ctx.plugin(wrapper)` 激活 → 二次校验 sha256 通过；checksum 不匹配返回 412 且不落盘。`npm test` 34/34（含 2 个远程市场用例），p7 5/5、p8 9/9；真实公网市场需配置 `marketIndexUrl` 后接入 |
 | 事件总线（v0.9.2-p18） | **A 档（单测）**：`declareEventIO`/`emitEvent`/`onEvent`/`detectEventCycle`/`unregisterPluginEventsFull`；投递带 `{from,evt,payload}`、disposer 后停止、声明成环拒绝并返回 `A -> B -> A`、卸载清理监听/声明/emitter；`npm test` 3 个专用用例通过 |
-| 自进化保守闭环（v0.9.2-p18） | **A 档（单测）**：`src/selfevolution.ts` 默认 `sediment()` no-op（`explicit-trigger-required`），显式 `trigger:'manual'|'sessionEndOptIn'` 才聚合；`mergeSkills` 去重并保留冲突来源；`aggregateCrossSessions` 跨会话 facts 去重可复现；`adoptSuggestion` 只写 `.versions/templates/minimal/<stamp>/adopted-suggestion.md`，不改模板/插件源码；`npm test` 4/4 selfevolution + host 断言通过 |
+| 自进化保守闭环（v0.9.2-p18） | **A 档（单测）**：`src/selfevolution.ts` 默认 `sediment()` no-op（`explicit-trigger-required`），显式 `trigger` 取 `'manual'` 或 `'sessionEndOptIn'` 才聚合；`mergeSkills` 去重并保留冲突来源；`aggregateCrossSessions` 跨会话 facts 去重可复现；`adoptSuggestion` 只写 `.versions/templates/minimal/<stamp>/adopted-suggestion.md`，不改模板/插件源码；`npm test` 4/4 selfevolution + host 断言通过 |
 
 **B. 仅单测通过（GUI 按钮未点或结果不可见）**
 
@@ -399,7 +399,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 - 依赖图边渲染：DOM 查 SVG 内部 / 支持 image 的模型截图均不可用（浏览器 execute gate off、截图 `maxImageBytes` 失败），保持 C 档；仅 `depGraphSvg()` 单测。
 - 日志过滤：`getComputedStyle display` 取证不可用（浏览器 execute gate off），保持 C 档；a11y 行为（过滤后「无日志」）不等同 DOM 证据。
 - 子 Agent 通道：本会话无子 Agent 工具，真实摘要 provider 保持 [mock-provider] 标注，setSkillSummaryProvider(realFn) 接口就位——通道可用时一行替换，不绕开隔离直调模型。
-- 无 remote 未 push（本地 tag `v0.9.2-p18-advanced-features-verify` 待提交后对齐 HEAD；待配置 remote 后补 `git push origin main`、`git push origin v0.9.2-p18-advanced-features-verify`、`gh release create v0.9.2-p18-advanced-features-verify`，Release notes 用中文写清病灶/症状/改法/验证/安装）。
+- 无 remote 未 push：本地 tag `v0.9.2-p17-apply-market-verify` / `v0.9.2-p18-advanced-features-verify` / `v0.9.2-p19-readme-restore` / `v0.9.2-p20-activation-truth-and-isolation` 均已对齐各自提交，工作树 clean；待配置 remote 后补 `git push origin main`、逐个 `git push origin <tag>`、`gh release create <tag>`（Release notes 用中文写清病灶/症状/改法/验证/安装）。
 
 **未竟项（补点清单——独占窗口后按序点，不阻塞 v0.7.0-p7）**
 
