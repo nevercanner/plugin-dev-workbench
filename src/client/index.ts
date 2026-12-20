@@ -186,7 +186,13 @@ window.__ModuleLoader__.load({
           setSidechatChildren((cs) => [{ id: r.id, title: r.title || '侧边对话', content: '新会话已创建，可在列表点「打开」查看。' }, ...cs])
           setSidechatMsg(null)
           flash('已新建侧边对话: ' + r.id)
-        } catch (e) { flash(String(e?.message ?? e), 'err') }
+        } catch (e) {
+          const raw = String(e?.message ?? e)
+          // fork 依赖主会话已有已完成轮次；无轮次时给清晰指引，不暴露原始报错
+          flash(/completed turn|no completed|已完成轮次/i.test(raw)
+            ? '主会话还没有已完成的对话轮次：请先在主会话发一条消息，再点「侧边对话」'
+            : raw, 'err')
+        }
         finally { setBusy(false) }
       }
       const doRunCompose = async () => {
@@ -608,11 +614,31 @@ window.__ModuleLoader__.load({
             component: (props) => h(WorkbenchPanel, { ctx, ...props }),
           })
           console.log('[plugin-dev:workbench] registerTab ok')
+          // better-sidebar：tab「类型」注册是全局的，但 tab「实例」挂在
+          // per-session state（bottomSplits 叶子）。会话切换后新 state 里
+          // 没有本 tab 实例 → strip 里「插件开发」消失。
+          // 修复：订阅 store，会话切换后给新会话补开本 tab（幂等）。
+          const ensureTabInSession = () => {
+            try {
+              const snap = sidebar.getSnapshot?.()
+              const sid = snap && snap.sessionId
+              if (!sid) return
+              if (typeof sidebar.hasTab === 'function' && sidebar.hasTab(TAB_ID, sid)) return
+              sidebar.openTab({ type: TAB_ID, title: '插件开发' }, { sessionId: sid })
+            } catch (e) { console.warn('[plugin-dev:workbench] ensureTabInSession failed', e) }
+          }
+          ensureTabInSession()
+          const unsubStore = typeof sidebar.subscribeState === 'function'
+            ? sidebar.subscribeState(ensureTabInSession)
+            : undefined
+          return () => {
+            try { typeof off === 'function' && off() } catch {}
+            try { typeof unsubStore === 'function' && unsubStore() } catch {}
+          }
         } catch (e) {
           console.warn('[plugin-dev:workbench] registerTab failed', e)
           return
         }
-        return () => { try { typeof off === 'function' && off() } catch {} }
       }, 'plugin-dev-workbench: register tab')
       // 设置页入口（同时满足注入器骨架校验：client 需含一个已知 slot 的 register 调用）
       ctx.slots.inject('settings.section', () => ctx.slots.register({

@@ -1,5 +1,7 @@
 > **当前状态：功能冻结于 v0.8.0-p8；v0.9.x 经授权新增侧边对话集成，修复后重新冻结于最新 tag，后续只接受 bug 修复与验证补点。**
 > 不再新增功能模块，只接受 bug 修复与验证补点。
+>
+> **v0.9.2-p12 验证补点（2026-12-20）**：dsh 重启后 client 模块重载（stale `doForkSidechat is not defined` 消失）；「侧边对话」按钮在旧会话（有已完成轮次）真机点验——点击后侧边对话面板打开（标题「侧边对话（sub-conversation）」+ 打开按钮渲染，无错误 flash），fork 成功路径生效；tab 自动补回（ensureTabInSession）会话切换后 live 验证通过。sidechat 服务结论已按 better-sidebar 0.35.1 源码核实更正（见「Sidechat 服务核实」节）；市场安装确认 GUI 点验待补。
 
 # plugin-dev-workbench —— 插件开发工作台
 
@@ -247,6 +249,12 @@ node --check lib/index.js && node --check lib/client.js
 | 项 | 缺口 | 补齐方式 |
 |---|---|---|
 | 市场安装前确认 | client UI 已接 marketInstallPlan 预确认流程（v0.9.2 补齐） | ✅ 已补齐：安装前调 GET /market/plan → 展示 checksum/依赖/compose 计划 → 用户确认后才 POST /market/remote/install |
+
+## Sidechat 服务核实（v0.9.2-p12）
+
+better-sidebar 0.35.1 host 源码 `lib/index.js:29926-29929` 实证：官方 side chat 走 `ctx.get('sidechat')` 服务的 `sidechat.fork({sessionId})`，不可用时抛 `ClueError("the official side conversation plugin is unavailable")`；随后用 `ctx.get('sessionController').prompt(...)` 续聊。**better-sidebar 暴露的是 `sidechat` + `sessionController`，不存在 `sessions.fork()`，也没有 `remote.sidechat`**。
+
+因此本插件 `lib/index.js:704-727` 的 fork 路由探测顺序 `ctx.get('sidechat')?.fork()` → `ctx.get('sessionController')?.fork({sessionId, origin:'side'})` 与 better-sidebar 契约兼容。早期「sidechat 走 sessions 服务，非 remote.sidechat」的表述中「走 sessions 服务」不成立，现更正为：**sidechat 走官方 `sidechat` 服务（fallback `sessionController`），非 `remote.sidechat`，也非 `sessions.fork()`**。返回值 `{ok, id, title}`：id 取自 `r.sessionId ?? r.id ?? r`。
 
 ## 验收状态
 
