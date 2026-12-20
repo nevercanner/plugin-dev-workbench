@@ -1,7 +1,7 @@
 > **当前状态：功能冻结于 v0.8.0-p8；v0.9.x 经授权新增侧边对话集成，修复后重新冻结于最新 tag，后续只接受 bug 修复与验证补点。**
 > 不再新增功能模块，只接受 bug 修复与验证补点。
 >
-> **v0.9.2-p12 验证补点（2026-12-20）**：dsh 重启后 client 模块重载（stale `doForkSidechat is not defined` 消失）；「侧边对话」按钮在旧会话（有已完成轮次）真机点验——点击后侧边对话面板打开（标题「侧边对话（sub-conversation）」+ 打开按钮渲染，无错误 flash），fork 成功路径生效；tab 自动补回（ensureTabInSession）会话切换后 live 验证通过。sidechat 服务结论已按 better-sidebar 0.35.1 源码核实更正（见「Sidechat 服务核实」节）。**市场安装前预确认卡已 GUI 点验通过（v0.9.2-p13）**：远程市场视图新增本地市场清单入口，点「计划安装」→ GET /market/plan（修了被通用 /market/<name> 路由抢先命中的顺序 bug）→ 渲染 checksum/依赖/compose + 确认/取消按钮；本地市场 mk-tiny/mk-after 两条目均可见。真正的远程安装（POST /market/remote/install）仍受「未配置 marketIndexUrl」阻塞，保持 C 档。
+> **v0.9.2-p14 验证补点（2026-12-20）**：dsh 重启后 client 模块重载（stale `doForkSidechat is not defined` 消失）；「侧边对话」按钮在旧会话（有已完成轮次）真机点验——点击后侧边对话面板打开（标题「侧边对话（sub-conversation）」+ 打开按钮渲染，无错误 flash），fork 成功路径生效；tab 自动补回（ensureTabInSession）会话切换后 live 验证通过。sidechat 服务结论已按 better-sidebar 0.35.1 源码核实更正（见「Sidechat 服务核实」节）。**市场安装前预确认卡已 GUI 点验通过（v0.9.2-p13）**：远程市场视图新增本地市场清单入口，点「计划安装」→ GET /market/plan（修了被通用 /market/<name> 路由抢先命中的顺序 bug）→ 渲染 checksum/依赖/compose + 确认/取消按钮；本地市场 mk-tiny/mk-after 两条目均可见。**v0.9.2-p14 本地市场闭环**：本地「计划安装」确认安装改走 `POST /market/install`（本地 manifest 分支，独立于远程 index，不依赖 marketIndexUrl），确认按钮文案为「确认安装（本地）」；远端安装仍走 `/market/remote/install`（无 marketIndexUrl 保持 C 档）。fork 升 A 证据按磁盘间接证据表述（HTTP 响应字段未直接读取），并补 isSeeded 冻结种子语义说明。**本地市场真装闭环已 GUI 点验通过（v0.9.2-p14）**：mk-after 点「计划安装」→「确认安装（本地）」→ `POST /market/install` 成功，library/workspace 落盘 + `.versions` 双快照 + 日志「市场安装 mk-after@0.1.0（checksum 已校验）」；热加载在该环境受限（cannot get property "dispose" without inject）已显式记录，安装/校验/落盘/快照闭环成立。
 
 # plugin-dev-workbench —— 插件开发工作台
 
@@ -248,13 +248,23 @@ node --check lib/index.js && node --check lib/client.js
 
 | 项 | 缺口 | 补齐方式 |
 |---|---|---|
-| 市场安装前确认 | client UI 已接 marketInstallPlan 预确认流程（v0.9.2 补齐） | ✅ 已补齐并 GUI 验收通过（v0.9.2-p13）：远程市场视图「📦 本地市场」清单点「计划安装」→ GET /market/plan → 展示 checksum/依赖/compose 计划 → 用户确认后才 POST /market/remote/install |
+| 市场安装前确认 | client UI 已接 marketInstallPlan 预确认流程（v0.9.2 补齐） | ✅ 已补齐并 GUI 验收通过（v0.9.2-p13）：远程市场视图「📦 本地市场」清单点「计划安装」→ GET /market/plan → 展示 checksum/依赖/compose 计划 → 用户确认后才安装；本地确认走 `POST /market/install`，远程确认走 `POST /market/remote/install` |
 
 ## Sidechat 服务核实（v0.9.2-p12）
 
 better-sidebar 0.35.1 host 源码 `lib/index.js:29926-29929` 实证：官方 side chat 走 `ctx.get('sidechat')` 服务的 `sidechat.fork({sessionId})`，不可用时抛 `ClueError("the official side conversation plugin is unavailable")`；随后用 `ctx.get('sessionController').prompt(...)` 续聊。**better-sidebar 暴露的是 `sidechat` + `sessionController`，不存在 `sessions.fork()`，也没有 `remote.sidechat`**。
 
-因此本插件 `lib/index.js:704-727` 的 fork 路由探测顺序 `ctx.get('sidechat')?.fork()` → `ctx.get('sessionController')?.fork({sessionId, origin:'side'})` 与 better-sidebar 契约兼容。早期「sidechat 走 sessions 服务，非 remote.sidechat」的表述中「走 sessions 服务」不成立，现更正为：**sidechat 走官方 `sidechat` 服务（fallback `sessionController`），非 `remote.sidechat`，也非 `sessions.fork()`**。返回值 `{ok, id, title}`：id 取自 `r.sessionId ?? r.id ?? r`。
+因此本插件 `lib/index.js:704-727` 的 fork 路由探测顺序 `ctx.get('sidechat')?.fork()` → `ctx.get('sessionController')?.fork({sessionId, origin:'side'})` 与 better-sidebar 契约兼容。早期「sidechat 走 sessions 服务，非 remote.sidechat」的表述中「走 sessions 服务」不成立，现更正为：**sidechat 走官方 `sidechat` 服务（fallback `sessionController`），非 `remote.sidechat`，也非 `sessions.fork()`**。返回值 `{ok, id, title}`：id 取自 `r.sessionId ?? r.id ?? r`（字段映射由源码保证；本次 fork 真机未直接读到 HTTP 响应体，见三档表）。
+
+### fork 隔离语义（isSeeded=true，避免「隔离=毫无关系」误判）
+
+子会话首行 `isSeeded:true` 的含义是 **fork 时刻父会话的上下文快照作为种子进入子会话**，因此不是「完全无共享」，而是 **冻结种子 + 后续隔离**：
+
+- **fork 之前**：父会话截至 fork 时刻的上下文会作为种子复制进子会话（磁盘实证 `inheritedEventCount=2972`，子会话 11 turns 继承了父会话历史）。
+- **fork 之后**：父会话新消息不进入子会话——父会话 14:12 之后的消息（含「v0.9.2-p12 收口报告收到」「fork 成功路径补结构化证据」「本地市场确认」）在子会话解压日志中 **0 命中**，已验证。
+- **子会话写入不污染父会话**：子会话与父会话物理目录分离（`session-f03f1d28…` 1.2MB vs `session-0bcca6a6…` 4.99MB），`turnOpen` 独立（子 `turnOpen=false` / 父 `turnOpen=true`），子会话 turn 全部属于自身，主会话 Agent Loop 未插入子会话 turn。
+
+即：**共享的是 fork 时刻的冻结快照，隔离的是 fork 之后的双向写入**。
 
 ## 验收状态
 
@@ -341,15 +351,16 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 | 远程市场按钮+状态徽章 | 按钮 🌐(1963876) 点击 dispatched:true；状态徽章 Text「○ 拉取中或为空」(1965223) 渲染成功（**B 档**：本地 HTTP 单测通过 ≠ 真机远程成功，状态显示「拉取中」说明远程拉取未完成） |
 | 组合编排按钮+roots 输入 | 按钮 🔗(1966549) 点击 dispatched:true；Edit roots(1966741) setValue dispatched:true；编排按钮(1966742) 点击 dispatched:true（**B 档**：结果文本虚拟化不可见，仅单测+磁盘证据） |
 | 技能库/改进建议按钮 | Button(1965213)/(1965214) 真机渲染 |
-| 侧边对话按钮+fork 成功路径 | **A 档（v0.9.2-p12 真机+磁盘双证据）**：Button 点击 dispatched:true → host POST /plugin-dev/api/sidechat/fork → 探测 `ctx.get('sidechat')` → fallback `sessionController.fork({sessionId, origin:'side'})`（lib/index.js:704-727）→ 侧边对话面板打开（「💬 侧边对话（sub-conversation）」+「打开」按钮），无错误 flash；磁盘实证新建子会话 `session-f03f1d28-f5ed-4682-9914-b32b7c809036`，首行 `parentSession=session-0bcca6a6…, origin:"side", isSeeded:true, createdAt=1797747592344`（2026-12-20 14:19:52，与点击时刻对齐）；子会话 11 turns / `turnOpen=false`，父会话 `turnOpen=true`，父会话 14:12 后消息在子会话 0 命中 → 隔离成立 |
-| 市场安装前预确认卡（v0.9.2-p13） | **A 档真机点验**：远程市场视图「📦 本地市场」清单可见 mk-after@0.1.0 / mk-tiny@1.0.0 + checksum 前12位；点 mk-tiny「计划安装」→ GET /market/plan（修复 `/market/plan` 被通用 `/market/<name>` 抢先命中的 404 路由顺序 bug）→ 渲染「安装确认: mk-tiny@1.0.0 / checksum: 4488bf7ebd657e80... / 依赖: (空) / compose: mk-tiny」+「确认安装」「取消」按钮；点「取消」确认卡关闭。真正安装仍受未配置 marketIndexUrl 阻塞（C 档），不伪造成功 |
+| 侧边对话按钮+fork 成功路径 | **A 档（磁盘间接证据：子会话文件首行 origin=side、isSeeded=true；HTTP 响应字段未直接读取）**：Button 点击 dispatched:true → host POST /plugin-dev/api/sidechat/fork → 探测 `ctx.get('sidechat')` → fallback `sessionController.fork({sessionId, origin:'side'})`（lib/index.js:704-727）→ 侧边对话面板打开（「💬 侧边对话（sub-conversation）」+「打开」按钮），无错误 flash；磁盘实证新建子会话 `session-f03f1d28-f5ed-4682-9914-b32b7c809036`，首行 `parentSession=session-0bcca6a6…, origin:"side", isSeeded:true, createdAt=1797747592344`（2026-12-20 14:19:52，与点击时刻对齐）。**fork HTTP 响应体 `{ok,id,title}` 未直接读取**：host 日志与 DOM 均未取得该字段，故计为磁盘间接证据，不写「{ok,id,title} 已验」；隔离细节见下节 |
+| 市场安装前预确认卡（v0.9.2-p13） | **A 档真机点验**：远程市场视图「📦 本地市场」清单可见 mk-after@0.1.0 / mk-tiny@1.0.0 + checksum 前12位；点 mk-tiny「计划安装」→ GET /market/plan（修复 `/market/plan` 被通用 `/market/<name>` 抢先命中的 404 路由顺序 bug）→ 渲染「安装确认: mk-tiny@1.0.0 / checksum: 4488bf7ebd657e80... / 依赖: (空) / compose: mk-tiny」+「确认安装（本地）」「取消」按钮（v0.9.2-p14 本地确认走 `POST /market/install`，不再经远程 index）；点「取消」确认卡关闭 |
+| 本地市场真装闭环（v0.9.2-p14） | **A 档真机点验**：先将 workspaces 已有同名 mk-after 备份移出 → 点 mk-after「计划安装」→ 确认卡「安装确认: mk-after@0.1.0 / checksum: c62dfa3cc42b8c0b... / 依赖: (空) / compose: mk-after」→ 点「确认安装（本地）」→ `POST /market/install`（本地 manifest 分支，不依赖 marketIndexUrl）→ 日志「市场安装 mk-after@0.1.0（checksum 已校验）」；磁盘实证 `library/mk-after` + `workspaces/mk-after` 落盘（index.ts/market.json/package.json/lib）、`.versions/mk-after` 双时间戳快照；热加载因该环境 `cannot get property "dispose" without inject` 受限，已显式记录，安装/校验/落盘/快照闭环成立 |
 | useRef 运行时错误定性 | **非 better-sidebar bug**，是本地 lib/client.js 构建产物过期（源码已 import useRef）→ 重建 lib + 解除卡顿重载后消失 |
 
 **B. 仅单测通过（GUI 按钮未点或结果不可见）**
 
 | 项 | 单测证据 | 未点/不可见原因 |
 |---|---|---|
-| 市场安装闭环（真正安装） | checksum 412 拒绝 + 拓扑 409 拒绝 + 安装激活（21 项单测） | 预确认卡已 GUI 点验通过，但远程安装 POST /market/remote/install 受「未配置 marketIndexUrl」阻塞；配置真实 URL 后点「确认安装」可解锁 |
+| 市场安装闭环（远程真正安装） | checksum 412 拒绝 + 拓扑 409 拒绝 + 安装激活（21 项单测） | 本地市场安装闭环已 A 档真机点验通过（见上表）；远程安装 POST /market/remote/install 受「未配置 marketIndexUrl」阻塞；配置真实 URL 后点「确认安装」可解锁 |
 | compose 编排结果 | 顺序正确 / 环拒绝 / 缺失提示（21 项单测） | 结果文本在虚拟化滚动容器，a11y 短 Text 不可见 |
 | 工作流 demo.yaml | 隔离单测 4 步全 ok，fail-early 失败即停 | 窗口被并行会话占用 |
 | 版本回滚 | 隔离单测：回滚前自动快照 + 覆盖正确 | 同上 |

@@ -116,6 +116,7 @@ window.__ModuleLoader__.load({
       const [marketMsg, setMarketMsg] = useState('')
       const [marketPlan, setMarketPlan] = useState(null)
       const [marketConfirmName, setMarketConfirmName] = useState('')
+      const [marketPlanSource, setMarketPlanSource] = useState('remote')
       const [composeRoots, setComposeRoots] = useState('')
       const [composeRes, setComposeRes] = useState(null)
       const [mergeName, setMergeName] = useState('')
@@ -157,30 +158,35 @@ window.__ModuleLoader__.load({
       const refreshLocalMarket = useCallback(async () => {
         try { const r = await api('/market'); setLocalMarketEntries(r.market ?? []) } catch {}
       }, [])
-      const doInstallMarket = async (name) => {
+      const doInstallMarket = async (name, source = 'remote') => {
         try {
           const plan = await api('/market/plan?name=' + encodeURIComponent(name))
           setMarketPlan(plan)
           setMarketConfirmName(name)
+          setMarketPlanSource(source)
         } catch (e) {
           flash(String(e?.message ?? e), 'err')
         }
       }
       const doConfirmInstall = async () => {
         const name = marketConfirmName
+        const source = marketPlanSource
         setBusy(true)
         setMarketPlan(null)
         try {
-          const r = await api('/market/remote/install', { method: 'POST', body: JSON.stringify({ name }) })
+          const r = source === 'local'
+            ? await api('/market/install', { method: 'POST', body: JSON.stringify({ name }) })
+            : await api('/market/remote/install', { method: 'POST', body: JSON.stringify({ name }) })
           flash('已安装: ' + name + (r.activated ? '（已热加载）' : ''))
           await refreshLib()
           await refreshMarket()
+          await refreshLocalMarket()
         } catch (e) {
           flash(String(e?.message ?? e), 'err')
         } finally { setBusy(false) }
         setMarketConfirmName('')
       }
-      const doCancelInstall = () => { setMarketPlan(null); setMarketConfirmName('') }
+      const doCancelInstall = () => { setMarketPlan(null); setMarketConfirmName(''); setMarketPlanSource('remote') }
 
       const doForkSidechat = async () => {
         if (!sessionId) return flash('当前无会话上下文，无法新建侧边对话', 'err')
@@ -515,7 +521,7 @@ window.__ModuleLoader__.load({
             localMarketEntries.length ? localMarketEntries.map((e) => h('div', { key: e.name, className: 'pdw item' },
               h('span', { className: 'pdw nm' }, e.name + '@' + e.version),
               h('span', { style: { fontSize: 10, color: 'var(--theme-text-tertiary,#777)' } }, String(e.checksum ?? '').slice(0, 12) + '…'),
-              h('button', { disabled: busy, onClick: () => doInstallMarket(e.name) }, '计划安装'),
+              h('button', { disabled: busy, onClick: () => doInstallMarket(e.name, 'local') }, '计划安装'),
             )) : h('div', { className: 'pdw item' }, h('span', { className: 'pdw nm' }, '（本地市场为空）')),
           ),
           h('div', { className: 'pdw row', style: { marginTop: 6 } },
@@ -531,7 +537,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { fontSize: 10, color: 'var(--theme-text-tertiary,#777)' } },
                 '依赖: ' + (marketPlan.deps || []).join(', ') + '  |  compose: ' + (marketPlan.composePlan || []).join(' → ')),
               h('div', { className: 'pdw row', style: { marginTop: 6 } },
-                h('button', { className: 'ok', disabled: busy, onClick: doConfirmInstall }, '确认安装'),
+                h('button', { className: 'ok', disabled: busy, onClick: doConfirmInstall }, marketPlanSource === 'local' ? '确认安装（本地）' : '确认安装'),
                 h('button', { disabled: busy, onClick: doCancelInstall }, '取消'),
               ),
             ),
