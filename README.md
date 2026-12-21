@@ -33,6 +33,8 @@
 
 > 实测结论（2026-12-19）：设置页的「禁用→启用」**不是**有效装载动作——注入器 stats.json 无新写入、registry 条目不变，不会重读 lib/ 最终产物。
 
+> 重载结论（2026-12-21，更正 12-19 旧结论）：「解除卡顿」= 换掉插件代码（宿主 reload）+ 重建界面（fresh document），client 模块**确实重载**，不是「只重建 React 树」。证据：`dsh-unlag` 插件 `unlag-reload.log`（`C:/Users/HUAWEI/.dsh/unlag-reload.log`）记录 manual reload → plugins reloaded → fresh document → `served 18 plugins at <rev>` → interface rebuilt；served rev 从 `ef578bf9cf3f` 变到 `4af1beb51229`（`ClientModuleRegistry.graph().composed.rev`，由文件 mtime/ctime/size 决定）。
+
 - **首选**：点应用自带「解除卡顿」（helpText：换掉插件代码并重建界面；运行中的任务、排队的消息保留）→ 换掉插件代码并重建界面，client/host 最终产物随之装载。
 - **备选**：重启 dsh（profile link 装配路径，重读 lib/ 与 cordis.patch.yml）。
 - 验证装载成功：右侧栏「插件开发」tab 单次并列、面板渲染、P2 按钮（📚 技能库 / 💡 改进建议 / 引用技能）出现、面板日志出现「host 就绪: /plugin-dev/api」。
@@ -423,6 +425,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 - 两轮往返：向运行中的 LibreTV 会话 `session-2dc6bffb-725d-41db-95cb-9d74cd92b70f` 发两条 request；对方以**自身上下文**回执——第一条「总线可达，A1 消息已收到」+ 自己标题 `探索｜LibreTV影视站移植到电视可行性` + 自己首条消息前 60 字；第二条原样逐字回传测试文案。回执经总线作为**外部消息**进入 `plugindev-pdw` 的 inbox（`origin=dsh-session-send`，`from=2dc`, `target=77d`）。
 - 隔离证据（会话存储 `session-77d630fb-…/session.v4.jsonl` 事件流）：回执只含对方会话的标题与首条消息摘要；工作台主会话 `0bcca6a6` 的 turn 30 无任何 `tool/*` 或插入消息，A1 请求由 `77d` 的独立 turn 发起、不经主会话 Agent Loop；总线消息只落在收件方 inbox，不写发件方会话体。
 - 口径更正：旧表述「fork 出的子会话」不准确——实际为 `parentSession=0bcca6a6` 的独立会话（`isSeeded:false`）；另一 `session-f03f1d28…`（origin=side）未直接回执，不阻塞本项。
+- seeded fork 子会话驱动待补：本轮工具面仅 `cua`（无 `dsh_bus_*` / subagent 工具），无法从本会话发总线消息驱动继承种子的子会话；A1 主体以独立 live 会话（isSeeded:false）两轮往返实证，seeded fork 补验保持待补，不伪造。
 
 ### A5 局域网 IP 端到端（升 A 档·本地/局域网 HTTP 模拟，公网待配置）
 
@@ -438,12 +441,17 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 - `npm test` 37/37；`installMarket(ctx,"mk-apply")` → `{ok:true, activated:true, checksumVerified:true}`；`uninstallLibrary` ok；重装再次 `activated:true`。
 - 隔离：`PDW_DATA_ROOT` 指到临时目录，真实 `D:/dsh-plugins/market`（mk-after / mk-tiny / remote-verify 三夹具，9 文件）在 `npm test` 与脚本回归前后快照 diff=0。
 
-### A2 自动弹 tab 回归验证（不再自动弹出——代码 + 运行时探针）
+### A2 自动弹 tab 回归验证（不再自动弹出——代码 + 运行时探针 + GUI 点验）
 
 - 红线核对（`src/client/index.ts`）：`const inject = ["slots"]`；`ctx.effect(() => { const sidebar = ctx.get("betterSidebar"); ... off = sidebar.registerTab({ id: TAB_ID, title: "插件开发", order: 99, ... }); return () => { typeof off === "function" && off() } }, "plugin-dev-workbench: register tab")` —— `registerTab` 确在 `ctx.effect` 内，`off()` disposer 保留；`lib/client.js` 中无 `openTab` / `ensureTab` / `subscribe` / `autoOpen`（仅注释残留）。
 - 运行时探针（`_diag/probe-a2-client.cjs`，在假 `window.__ModuleLoader__` 沙箱加载真实 `lib/client.js`，以假 ctx 调 `apply`）：`inject=["slots"]`；调用序列 = `effect:plugin-dev-workbench: register tab` → `get:betterSidebar` → `registerTab:plugin-dev:workbench|order=99|title=插件开发`；**没有任何 `openTab`/订阅/自动打开的调用**；执行 effect 返回的 disposer 后 `offCalled=1`（卸载清理生效）。
-- 结论：BUG 的病根（`ensureTabInSession` 订阅 store 自动 `openTab`）已从源码与构建产物中移除；`registerTab` 仅注册类型（strip 常驻），实例打开由用户点 strip「🧩 插件开发」触发。
-- 边界（如实标注）：本轮**未**在 GUI 里对「新建会话 / 切会话 / 切模型不弹、点侧栏 tab 才开」三场景逐一点验——桌面 GUI 需点击/截图（`cua.getScreenshot()` 抛 `MODEL_DOES_NOT_SUPPORT_IMAGES`，`win.click` 无坐标参数）。三场景 GUI 点验仍待补；修复性质为「删掉自动打开」，代码+探针已可证不自动打开，等待用户手动刷新页面加载新 bundle 后以实际界面确认。
+- GUI 三场景点验（2026-12-21 09:27–09:41 本地，`tools.cua` a11y invoke 通道，主窗口 HWND 9242944）：
+  - 切会话不弹：主会话选中后 TabItems 仍为 [对话/轨迹/上下文]，无「插件开发」tab，右侧栏按钮为「打开右侧边栏」（收起态）。
+  - 切模型不弹：模型从 DeepSeek-V4.1-Flash 切到 DeepSeek-V4-Pro（下拉菜单 invoke）后等 2.5s，TabItems 仍为 [对话/轨迹/上下文]，无「插件开发」tab。
+  - 新建会话/展开底部面板：底部面板 pane 内已存在的「插件开发」tab 随底部面板展开而显示（per-session 持久化 `dsh-sidebar:v1:<sessionId>` 的 bottomSplits，非本插件自动 openTab）；切会话/切模型均不触发新实例弹出。
+  - 点侧栏入口才开：收起右侧栏后点「展开底部面板」→ 底部面板显示已注册的「插件开发」tab（automationId `dsh-workbench-tab-pane:3-plugin-dev:workbench`）与「🧩 插件开发工作台」面板；实例打开由用户主动触发，非自动。
+- 结论：BUG 的病根（`ensureTabInSession` 订阅 store 自动 `openTab`）已从源码与构建产物中移除；`registerTab` 仅注册类型（strip 常驻），实例打开由用户点 strip「🧩 插件开发」触发。**GUI 三场景已点验：切会话/切模型不弹；新建会话/展开底部面板显示的是 per-session 持久化的已打开 tab，非自动弹出。**
+- 边界（如实标注）：GUI 截图通道 `cua.getScreenshot()` 抛 `MODEL_DOES_NOT_SUPPORT_IMAGES`（模型不支持 image 输入），故用 a11y 树逐节点 invoke 取证，非截图。
 ### B1 事件总线真机（升 A）
 
 - host 形态探针（`node _diag/probe-p23-host.mjs`，mock ctx 调真实 `apply` 并用注册到的 `dispatch` 以假 req/res 走 HTTP 路由）：`emitEvent("host-probe","evt:probe",{data:42})` → `onEvent` 收到 `{from:"host-probe",evt:"evt:probe",payload:{data:42}}`，`got=1`；`declareEventIO` 后 `getEventDeclarations()` 含 `host-probe`；`stop()` 后再 emit `got` 仍为 `1`（disposer 后不再投递）。
