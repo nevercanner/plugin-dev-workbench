@@ -393,18 +393,18 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 | 项 | 定性 | 已有证据 | 解锁步骤 |
 |---|---|---|---|
 | fork 后子会话驱动（新 turn） | **已升 A（v0.10.0-p23）**：`dsh_bus_whoami`/`dsh_bus_agents`/`dsh_bus_register`/`dsh_bus_send` 往返两轮实证——独立 live 会话 `plugindev-pdw`（`session-77d630fb…`，`parentSession=0bcca6a6…`，`isSeeded:false`）向运行中的 LibreTV 会话发 request，对方以自身上下文回执（第一条带自己标题与首条消息前 60 字，第二条原文逐字回传），回执经总线以 `origin=dsh-session-send` 外部消息进入收件方 inbox。主会话 `0bcca6a6` turn 30 无任何 tools/message 插入，工作台上下文未进入对方。原磁盘间接证据（`session-f03f1d28…` 侧边会话首行 `origin=side, isSeeded=true`）保留为隔离佐证 | 会话存储 `session-77d630fb…/session.v4.jsonl` 事件流（whoami/agents/register/send/inbox/收件方 reply 与上轮原文） | 已解锁；seeded fork 侧边子会话 `session-f03f1d28…` 二次补验（见 P23 节 A1）——经 `dev_stage_add` 自建 staged 工具发 `deliveryMode:steer` 总线消息 `70da760d-…` 驱动其 turn 11 -> 12，目标 session.v4.jsonl 首部 `end-seed`（seq2972 `inherited:true`）+ seq5 注入继承种子实证持有种子；其回执 `dsh_bus_reply` 报 `unknown tool`（PTC 会话），但三项回复已写入目标 assistant/message tool-call arguments；主会话 `0bcca6a6` 0 命中未污染 |
-| 远程市场真实公网 URL | **C 档，公网待配置**：本机 `marketIndexUrl` 为空（`~/.dsh/profiles/desktop/package.json`、`~/.dsh/super-injector/registry.json` 均无），远程安装 UI 显示拉取中/空；本地 HTTP 模拟真实 URL 的拉取→sha256→落盘→激活→412 拒绝已 A 档（v0.9.2-p18 `npm test`） | 本地 HTTP 端到端测试通过；UI 远程条目不可见 | 在 DSH 配置 `marketIndexUrl` 指向公网 index.json（含 `entry` 与 `checksum`），点远程市场刷新→计划安装→确认安装，验 checksum 与落盘 |
+| 远程市场真实公网 URL | **已升 A（v0.10.0-p24）**：公网索引 `https://nevercanner.github.io/plugin-dev-workbench/index.json` 含 2 条（`mk-tiny` + `pdw-remote-demo`），entry 与附属文件的 sha256 与索引声明一致；GUI 认证会话内 `POST /plugin-dev/api/market/remote/install {name:"pdw-remote-demo"}` 返回 `{"ok":true,"checksumVerified":true,"activated":true}`，工作台 `/plugin-dev/api/plugins` 中 `pdw-remote-demo active=true` | 公网 index.json 正文 + node fetch 回读；GUI 会话 install 响应体；`/plugin-dev/api/plugins` 列表 | 已解锁：公网远程安装 → checksum 校验 → 落盘 → 激活全链路真机通过 |
 | 依赖图边渲染像素级 | **C 档**：截图 `maxImageBytes` 失败、a11y 对 SVG 内部不可见 | `depGraphSvg()` 单测（SVG 含边+箭头+marker） | 需支持 image 的模型截图，或 execute gate 开启后 DOM 取证（查 svg 内部 `<line>/<path>`） |
 | 日志过滤 computedStyle | **C 档**：浏览器 execute gate off、截图不可用 | 单测：级别+关键词过滤 | 需支持 image 的模型截图，或 execute gate 开启后用 `getComputedStyle(el).display` 取证 |
 
 **C. 未验 / mock**
 
-- 远程市场真实公网 URL：需你提供可用 `marketIndexUrl`（当前无真实公网索引配置）；本地 HTTP 模拟真实 URL 的拉取→checksum→落盘→激活→二次校验已 A 档通过（v0.9.2-p18）。
+- 远程市场真实公网 URL：**已升 A（v0.10.0-p24）**——公网索引含 2 条真实条目，GUI 会话内远程安装 `pdw-remote-demo` 返回 `activated=true`、插件 `active=true`；细节见 P24 节。
 - fork 隔离后子会话驱动：**已升 A（v0.10.0-p23，总线两轮往返回执 + seeded fork 补验）**，见 P23 节 A1。
 - 依赖图边渲染：DOM 查 SVG 内部 / 支持 image 的模型截图均不可用（浏览器 execute gate off、截图 `maxImageBytes` 失败），保持 C 档；仅 `depGraphSvg()` 单测。
 - 日志过滤：`getComputedStyle display` 取证不可用（浏览器 execute gate off），保持 C 档；a11y 行为（过滤后「无日志」）不等同 DOM 证据。
 - 子 Agent 通道：本会话无子 Agent 工具，真实摘要 provider 保持 [mock-provider] 标注，setSkillSummaryProvider(realFn) 接口就位——通道可用时一行替换，不绕开隔离直调模型。
-- 无 remote 未 push（截至 2026-12-21）：`git remote -v` 为空，当前分支 `master`；本轮 B2 前端修复提交 `e13f153`（含 README 证据）与 `package.json` version=`0.10.0-p23`，本地 tag `v0.10.0-p23` 对齐本轮 HEAD，工作树 clean；待用户提供 remote 后一次做完：`git push -u origin master`（或改名 main 后 push）、逐个 `git push origin <tag>`、`gh release create v0.10.0-p23 --notes-file <中文 notes: 病灶/症状/改法/验证/安装>`。workflow-dispatch 需配置 `RELEASE_REMOTE` 后才会跑。
+- 远端与发布（2026-12-23）：`origin=https://github.com/nevercanner/plugin-dev-workbench.git`；`master` 分支 + tag `v0.10.0-p24` + Release v0.10.0-p24（中文 notes：病灶/症状/改法/验证/安装）；GitHub Pages `status=built`，`https://nevercanner.github.io/plugin-dev-workbench/index.json` 公网 200，含 `mk-tiny` 与 `pdw-remote-demo` 两条真实条目。
 
 **未竟项（补点清单——独占窗口后按序点，不阻塞 v0.7.0-p7）**
 
@@ -432,7 +432,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 - 服务绑定 `0.0.0.0:8123`，经局域网地址 `http://192.168.2.3:8123/index.json` 访问（非 127.0.0.1）。
 - 链路：`fetchMarketIndex` 拉取（ok/remote）→ `marketRemotePlan`（checksum 前 12 位 e8dd5e8568ff / status remote-ok）→ `installFromMarket`（checksumVerified:true / activated:true）→ 落盘 `index.ts, market.json, package.json` → 二次 sha256 核对与 manifest 一致。
 - 反向：坏 checksum 索引 → 412 `checksum 不匹配` 且不落盘。
-- 真实公网 `marketIndexUrl` 仍需配置；当前口径统一为「**本地/局域网 HTTP 模拟 A 档、公网待配置**」。
+- 真实公网 `marketIndexUrl` 已配置：`https://nevercanner.github.io/plugin-dev-workbench/index.json`（GitHub Pages built，index 与 mk-tiny/package.json 公网 200，逻辑层 fetch/plan 通过）；GUI 端到端待当前 DSH host 认证 URL 后补点。
 
 ### B4 本地市场（带 apply）回归
 
@@ -476,3 +476,33 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 - 隔离 `PDW_DATA_ROOT` 独立目录，经 HTTP dispatch：先 `POST /skills/events {type:"plugin_loaded"}`（非显式触发）→ `.skills` 下只有 `_events`，**无** 任何 `SKILL.md`（默认 no-op 成立）。
 - 手动显式 `POST /skills/finalize {name:"p23-host-probe"}` → 200，落盘 `…/.skills/p23-host-probe/SKILL.md`（375 bytes，frontmatter `name: p23-host-probe`，摘要行 `[mock-provider]` 标注，未直调模型）。
 - `POST /skills/events {type:"reload_failed", plugin:"demo-a"}×2` → `GET /suggestions` 出 `sug-fail-demo-a`（type=failure-pattern, status=pending）→ `POST /suggestions/adopt {id}` → `{ok:true, snapshot:"…/workspaces/.versions/templates/minimal/<stamp>"}`，快照目录仅 `adopted-suggestion.md` 一个文件；`demo-a` 的 `package.json`/`index.ts` 前后字节对比不变（`sourceUnchanged:true`）。
+
+## P24 远程市场真机闭环（v0.10.0-p24）
+
+### 远程安装支持 .ts 入口与附属文件
+
+远程市场索引条目除 `entry` 外新增可选 `files[]`（`{ path, checksum }`）。安装时按入口扩展名分流落盘：
+
+| 入口 | 落盘口径 |
+|---|---|
+| `*.json` | 该文件即 `package.json` 原文，另写一个 export-only `index.ts` 兜底 |
+| `*.ts` / `*.mts` / `*.cts` | 该文件即 `index.ts`，并合成 `package.json`（name/version/main=index.ts/type=module） |
+| 其他 | 该文件即 `index.js`，并合成 `package.json`（main=index.js） |
+
+`files[]` 逐个下载并校验 sha256（不符 → 412），路径按索引目录为基准解析、落盘时剥离 `<plugin>/` 前缀写入插件目录；路径穿越（绝对路径 / `..`）→ 400。任一步失败即删除市场目录，不留半成品。
+
+### inject 声明转发（cordis Fiber 权限）
+
+工作台热加载用 wrapper 插件承载被加载模块，而 cordis 的 Fiber 可见服务完全由 `plugin.inject` 决定（cordis `Inject.resolve(plugin.inject)`）。此前 wrapper 未转发模块自身的 `inject` 声明，导致插件内访问 `ctx.tools` / `ctx.webServer` 直接报 `cannot get property "tools" without inject`，远程安装表现为 `activated=false` + `skippedReason=plugin-create-failed`。现在 wrapper 透传模块的 `inject`（数组或对象均可）。
+
+### 激活失败回滚
+
+`installLibrary` 在激活阶段抛错时删除工作区副本（保留 `.versions` 快照），避免失败残留让后续重装被「工作区已有同名插件」（409）挡住。
+
+### 真机点验（2026-12-23）
+
+1. `gh-pages` 分支新增自包含自检插件 `pdw-remote-demo`（单文件、零依赖，注册 `pdw_remote_demo` 工具），并把 `index.json` 扩到 2 条；blob sha256 与索引声明逐字一致。
+2. 公网 `index.json` 与 `pdw-remote-demo/index.ts` 均可 200 拉取。
+3. GUI 认证会话内远程安装 → `{"ok":true,"plugin":"pdw-remote-demo","checksumVerified":true,"activated":true}`。
+4. 工作台 `/plugin-dev/api/plugins` → `pdw-remote-demo active=true`。
+5. `npm test` 40/40 通过（新增远程 `.ts` 入口 + 附属文件 checksum 不符 + 路径穿越三例）。
