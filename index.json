@@ -1,0 +1,9 @@
+[
+  {
+    "name": "mk-tiny",
+    "version": "1.0.0",
+    "dependencies": {},
+    "entry": "mk-tiny/package.json",
+    "checksum": "4488bf7ebd657e8019471f03129ddc1be474e52b7932d26cee75b3578e5cd5e8"
+  }
+]
