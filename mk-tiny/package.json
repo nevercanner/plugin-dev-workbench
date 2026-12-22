@@ -1,0 +1,7 @@
+{
+  "name": "mk-tiny",
+  "version": "1.0.0",
+  "description": "测试条目",
+  "main": "lib/index.js",
+  "dependencies": {}
+}
