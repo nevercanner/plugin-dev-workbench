@@ -5,5 +5,18 @@
     "dependencies": {},
     "entry": "mk-tiny/package.json",
     "checksum": "4488bf7ebd657e8019471f03129ddc1be474e52b7932d26cee75b3578e5cd5e8"
+  },
+  {
+    "name": "pdw-remote-demo",
+    "version": "1.0.0",
+    "dependencies": {},
+    "entry": "pdw-remote-demo/index.ts",
+    "checksum": "a48e6528241282993f6eddfdf02410297806bbc83c4e122fd22115ccc01a91a7",
+    "files": [
+      {
+        "path": "pdw-remote-demo/README.md",
+        "checksum": "436897d98e6dcae3b56285ffbdbe38e19d78e91a1ccaaaabd4ebf71448eb3d6f"
+      }
+    ]
   }
 ]
