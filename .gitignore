@@ -1,4 +1,5 @@
-_diag/
+.local/
 node_modules/
 *.log
+_diag/
 %SystemDrive%/

@@ -12,7 +12,7 @@
  * 输出到 lib/index.js（运行时直接装载的 ESM 产物）。逻辑与事务保持与基线一致。
  */
 import { appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync, rmSync, copyFileSync, cpSync } from 'node:fs'
-import { join, resolve, sep, relative } from 'node:path'
+import { join, resolve, sep, relative, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -159,8 +159,12 @@ async function hotReload(ctx: any, plugin: string, opts: Record<string, unknown>
   // isolate(name, label) 只做服务隔离，与 Fiber 共享生命周期；卸载一律 fiber.dispose()，
   // 绝不读 Context.dispose，也绝不 dispose 宿主的 ctx.fiber。
   const wrapperDisposers: Array<() => void> = []
+  /* 关键：cordis 的 Fiber 权限来自 plugin.inject；不转发被加载模块的 inject 声明，
+   * 插件里 ctx.tools / ctx.webServer 会报 "cannot get property ... without inject"。*/
+  const modInject: any = (mod as any)?.inject
   const wrapper = {
     name: 'workbench:' + plugin,
+    inject: Array.isArray(modInject) ? [...modInject] : (modInject ?? []),
     apply: async (childCtx: any, _cfg: any) => {
       const scope = typeof childCtx.isolate === 'function' ? childCtx.isolate('workbench:' + plugin, plugin) : childCtx
       const busScope: Record<string, unknown> = {
@@ -277,6 +281,7 @@ function listLibrary(): Array<Record<string, unknown>> {
     return { name: d, description: m?.description ?? '', version: m?.version ?? '0.0.0', dependencies: deps, installed: existsSync(join(WORKSPACE, d)) }
   })
 }
+function safeTreeOf(name: string): string[] { try { return treeOf(name) } catch { return [] } }
 async function installLibrary(ctx: any, name: string): Promise<{ ok: boolean; plugin: string; files: string[]; deps: string[]; activated: boolean; skipped?: string; skippedReason?: string; error?: string }> {
   if (!NAME_RE.test(String(name ?? ''))) { const e: any = new Error('非法插件名'); e.status = 400; throw e }
   const src = join(LIBRARY, name)
@@ -316,10 +321,12 @@ async function installLibrary(ctx: any, name: string): Promise<{ ok: boolean; pl
     error = String(err?.message ?? err)
     skippedReason = loadedSkippedReason.get(name) ?? error
     lifecycle(name, '安装完成但热加载失败: ' + error)
+  /* 激活失败不留半成品：删掉工作区副本，否则重装会被「工作区已有同名插件」挡住 */
+  try { rmSync(dest, { recursive: true, force: true }) } catch {}
   }
   lifecycle(name, '已从库安装' + (deps.length ? '（依赖 ' + deps.join(',') + '）' : '（无依赖）') + (activated ? ' 并已激活' : skipped === 'no-apply' ? '（export-only，未激活）' : '（未激活）'))
   recordEvent('library_installed', { plugin: name, deps: deps.join(','), activated })
-  return { ok: true, plugin: name, files: treeOf(name), deps, activated, ...(skipped ? { skipped } : {}), ...(skippedReason ? { skippedReason } : {}), ...(error ? { error } : {}) }
+  return { ok: true, plugin: name, files: safeTreeOf(name), deps, activated, ...(skipped ? { skipped } : {}), ...(skippedReason ? { skippedReason } : {}), ...(error ? { error } : {}) }
 }
 async function uninstallLibrary(ctx: any, name: string): Promise<{ ok: boolean; plugin: string }> {
   const { pdir } = lockPluginRel(name, null)
@@ -723,6 +730,7 @@ export async function marketRemotePlan(ctx: any, name: string, indexUrl?: string
   return {
     ok: true, name, version: String(entry.version ?? ''), checksum: String(entry.checksum ?? ''),
     entry: String(entry.entry ?? ''), deps: deps.length ? deps : undefined,
+    files: Array.isArray(entry.files) ? entry.files.map((f: any) => ({ path: String(f?.path ?? ''), checksum: f?.checksum ? String(f.checksum) : undefined })).filter((f: any) => !!f.path) : undefined,
     composePlan: [name], source: 'remote', status: 'remote-ok'
   }
 }
@@ -771,8 +779,9 @@ export function getHealLog(limit) {
 }
 
 
-export { marketList, installMarket, composePlan, composeOf, mergeSkillDoc, dedupeEvents, finalizeSkillSession, fetchMarketIndex, setSkillSummaryProvider, skillSummaryProviderName, mockSummaryProvider, clearEvents, generateSkillDoc, parseFrontmatter, installFromMarket, composeRuntime, emitEvent, onEvent, mergeSkillDocV2, finalizeSkillSessionV2, unregisterPluginEvents, detectConflicts, }
+export { resolveMarketIndexUrl, marketList, installMarket, composePlan, composeOf, mergeSkillDoc, dedupeEvents, finalizeSkillSession, fetchMarketIndex, setSkillSummaryProvider, skillSummaryProviderName, mockSummaryProvider, clearEvents, generateSkillDoc, parseFrontmatter, installFromMarket, composeRuntime, emitEvent, onEvent, mergeSkillDocV2, finalizeSkillSessionV2, unregisterPluginEvents, detectConflicts, }
 export function apply(ctx: any, config: Record<string, unknown> = {}): void {
+  PLUGIN_CONFIG = config ?? {}
   const dispatch = async (req: any, res: any): Promise<void> => {
     const send = (status: number, body: unknown): void => {
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -831,7 +840,9 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
     if (url.searchParams.get('source') === 'remote') return send(200, await marketRemotePlan(ctx, name, url.searchParams.get('url') ?? undefined))
     return send(200, marketInstallPlan(name))
   }
-  if (part.startsWith('/market/')) { const m = marketList().find((it: any) => it.name === part.slice('/market/'.length)); if (!m) return send(404, { ok: false, error: '市场中无此插件' }); return send(200, { ok: true, manifest: m }) }
+  // /market/remote 与 /market/remote/status 必须先于 /market/ 兜底分支，否则被当作
+  // 「按名字查本地市场条目」吞掉，返回 404「市场中无此插件」。
+  if (part.startsWith('/market/') && !part.startsWith('/market/remote')) { const m = marketList().find((it: any) => it.name === part.slice('/market/'.length)); if (!m) return send(404, { ok: false, error: '市场中无此插件' }); return send(200, { ok: true, manifest: m }) }
         if (part.startsWith('/skills/')) {
           const skillName = decodeURIComponent(part.slice('/skills/'.length))
           const skillPath = join(SKILLS_DIR, skillName, 'SKILL.md')
@@ -938,6 +949,7 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
       loaded.delete(p)
     }
   }, 'plugin-dev-workbench: shutdown')
+  installRealSubagentProvider(ctx)
   lifecycle('workbench', 'host 就绪: ' + API_PREFIX)
 }
 async function readBody(req: any): Promise<string> {
@@ -962,7 +974,29 @@ const SKILL_EVENT_CAP = 500
 const events: Array<{ ts: string; type: string; payload: Record<string, unknown> }> = []
 /* P4: 远程市场 + compose 运行时编排 + 落盘增强 */
 function nowIso(): string { return new Date().toISOString() }
-const MARKET_INDEX_URL = (ctx: any) => String(ctx?.config?.marketIndexUrl ?? '')
+/* 远程索引 URL 解析顺序：显式参数 > 插件自身 config > profile 清单 dsh.marketIndexUrl > 环境变量 > 空。
+   注意：不能用 ctx.config —— cordis 中不存在名为 config 的 service，未 declare/provide 时读取会抛
+   cannot get property config without inject，导致 /market/remote 500。 */
+let PLUGIN_CONFIG: Record<string, unknown> = {}
+function profileMarketIndexUrl(ctx: any): string {
+  try {
+    const pc = ctx?.get?.('profileContext')
+    const dir = pc?.dir
+    if (!dir) return ''
+    const raw = readFileSync(join(dir, 'package.json'), 'utf8')
+    const u = JSON.parse(raw)?.dsh?.marketIndexUrl
+    return typeof u === 'string' ? u.trim() : ''
+  } catch { return '' }
+}
+function resolveMarketIndexUrl(ctx: any, explicit?: string): string {
+  const fromExplicit = String(explicit ?? '').trim()
+  if (fromExplicit) return fromExplicit
+  const fromConfig = String((PLUGIN_CONFIG as any)?.marketIndexUrl ?? '').trim()
+  if (fromConfig) return fromConfig
+  const fromProfile = profileMarketIndexUrl(ctx)
+  if (fromProfile) return fromProfile
+  return String(process.env?.PDW_MARKET_INDEX_URL ?? '').trim()
+}
 const MARKET_TIMEOUT_MS = 10000
 const MARKET_MAX_BYTES = 1048576
 
@@ -988,10 +1022,10 @@ async function fetchWithLimit(url: string, timeoutMs: number, maxBytes: number):
   } finally { clearTimeout(timer) }
 }
 
-interface MarketEntry { name: string; version: string; dependencies: Record<string, string>; entry: string; checksum: string; compose?: Array<{ after: string; action: string }> }
+interface MarketEntry { name: string; version: string; dependencies: Record<string, string>; entry: string; checksum: string; files?: Array<{ path: string; checksum?: string }>; compose?: Array<{ after: string; action: string }> }
 
 async function fetchMarketIndex(ctx: any, url?: string): Promise<{ ok: boolean; entries: MarketEntry[]; source: string; error?: string }> {
-  const u = url ?? MARKET_INDEX_URL(ctx)
+  const u = resolveMarketIndexUrl(ctx, url)
   if (!u) return { ok: false, entries: [], source: 'none', error: '未配置 marketIndexUrl' }
   try {
     const raw = await fetchWithLimit(u, MARKET_TIMEOUT_MS, MARKET_MAX_BYTES)
@@ -1005,28 +1039,77 @@ async function fetchMarketIndex(ctx: any, url?: string): Promise<{ ok: boolean; 
   }
 }
 
+/* 远程索引附属文件路径净化：只允许相对 POSIX 路径，禁止 .. / 绝对路径 / 盘符 */
+function safeRelPath(p: string): string | null {
+  const raw = String(p ?? '').replace(/\\/g, '/').trim()
+  if (!raw) return null
+  if (raw.startsWith('/') || /^[a-zA-Z]:/.test(raw)) return null
+  const parts = raw.split('/').filter((x) => x && x !== '.')
+  if (!parts.length) return null
+  if (parts.some((x) => x === '..')) return null
+  return parts.join('/')
+}
+
 async function installFromMarket(ctx: any, name: string, indexUrl?: string): Promise<{ ok: boolean; plugin: string; checksumVerified: boolean; activated: boolean; skipped?: string; skippedReason?: string; error?: string; deps: string[]; compose?: Array<{ after: string; action: string }> }> {
   if (!NAME_RE.test(String(name ?? ''))) { const e: any = new Error('非法插件名'); e.status = 400; throw e }
   const plan = await marketRemotePlan(ctx, name, indexUrl)
   if (!plan.ok) { const e: any = new Error(plan.error ?? '远程索引不可用'); e.status = plan.status === 'timeout' ? 504 : plan.status === 'not-found' ? 404 : 502; throw e }
-  const entryUrl = new URL(plan.entry, indexUrl ?? MARKET_INDEX_URL(ctx)).href
+  const base = resolveMarketIndexUrl(ctx, indexUrl)
+  const entryUrl = new URL(plan.entry, base || 'https://invalid.local/').href
   let code = ''
   try { code = await fetchWithLimit(entryUrl, MARKET_TIMEOUT_MS, MARKET_MAX_BYTES) } catch (err: any) { const e: any = new Error('entry 下载/校验失败: ' + String(err?.message ?? err)); e.status = err?.status ?? 502; throw e }
   const actual = sha256(code)
   if (actual !== plan.checksum) { const e: any = new Error('checksum 不匹配: 期望 ' + plan.checksum.slice(0, 12) + '… 实际 ' + actual.slice(0, 12) + '…'); e.status = 412; throw e }
-  // 远程索引 checksum 语义 = entry 原文 sha256；下载原文就是 package.json，不再重写，避免二次校验 412。
   const localDir = join(MARKET_DIR, name)
   rmSync(localDir, { recursive: true, force: true })
   mkdirSync(localDir, { recursive: true })
-  writeFileSync(join(localDir, 'package.json'), code, 'utf8')
-  writeFileSync(join(localDir, 'market.json'), JSON.stringify({ name, version: plan.version, dependencies: Object.fromEntries((plan.deps ?? []).map((d) => [d, '*'])), entry: plan.entry, checksum: actual, compose: undefined }, null, 2), 'utf8')
-  const codeEntry = plan.entry.replace(/^.*\//, '').toLowerCase()
-  if (codeEntry.includes('index.ts') || codeEntry.includes('index.js')) writeFileSync(join(localDir, 'index.ts'), code, 'utf8')
-  else writeFileSync(join(localDir, 'index.ts'), 'export const name = "' + name + '"\nexport function apply() {}\n', 'utf8')
+  /* 落盘口径（v0.10.0-p24）：
+   *  - entry 指向 .json  → 该文件即 package.json 原文（保持旧语义），另写一个 export-only index.ts 兜底
+   *  - entry 指向 .ts    → 该文件即插件源码 index.ts，并合成 package.json（name/version/main/type）
+   *  - entry 指向 .js    → 该文件即插件源码 index.js，并合成 package.json
+   *  - entry.files[]     → 附属文件逐个下载并校验 sha256，写入插件目录（支持多文件包）
+   * checksum 语义不变 = entry 原文 sha256；清单里用 entryFile 记录被校验的文件名，供安装阶段二次校验。*/
+  try {
+    const entryName = String(plan.entry ?? '').replace(/^.*\//, '') || 'index.ts'
+    const dot = entryName.lastIndexOf('.')
+    const ext = dot > 0 ? entryName.slice(dot).toLowerCase() : '.ts'
+    let entryFile = ''
+    if (ext === '.json') {
+      entryFile = 'package.json'
+      writeFileSync(join(localDir, entryFile), code, 'utf8')
+      writeFileSync(join(localDir, 'index.ts'), 'export const name = "' + name + '"\nexport function apply() {}\n', 'utf8')
+    } else if (ext === '.ts' || ext === '.mts' || ext === '.cts') {
+      entryFile = 'index.ts'
+      writeFileSync(join(localDir, entryFile), code, 'utf8')
+      writeFileSync(join(localDir, 'package.json'), JSON.stringify({ name, version: plan.version || '0.0.0', main: 'index.ts', type: 'module', dependencies: {} }, null, 2), 'utf8')
+    } else {
+      entryFile = 'index.js'
+      writeFileSync(join(localDir, entryFile), code, 'utf8')
+      writeFileSync(join(localDir, 'package.json'), JSON.stringify({ name, version: plan.version || '0.0.0', main: 'index.js', type: 'module', dependencies: {} }, null, 2), 'utf8')
+    }
+    for (const f of (plan.files ?? [])) {
+      const rel = safeRelPath(String(f?.path ?? ''))
+      if (!rel) { const e: any = new Error('非法附属文件路径: ' + String(f?.path ?? '')); e.status = 400; throw e }
+      const fu = new URL(rel, base || 'https://invalid.local/').href
+      let fc = ''
+      try { fc = await fetchWithLimit(fu, MARKET_TIMEOUT_MS, MARKET_MAX_BYTES) } catch (err: any) { const e: any = new Error('附属文件下载失败: ' + rel + ' — ' + String(err?.message ?? err)); e.status = err?.status ?? 502; throw e }
+      if (f.checksum && sha256(fc) !== String(f.checksum).toLowerCase()) { const e: any = new Error('附属文件 checksum 不匹配: ' + rel); e.status = 412; throw e }
+      /* 索引里的路径以索引目录为基准（如 <plugin>/README.md）；落盘时去掉插件名前缀，写到插件目录内 */
+      const prefix = name + '/'
+      const relLocal = rel.startsWith(prefix) ? rel.slice(prefix.length) : rel
+      if (!relLocal) { const e: any = new Error('非法附属文件路径: ' + rel); e.status = 400; throw e }
+      const dest = join(localDir, relLocal)
+      mkdirSync(dirname(dest), { recursive: true })
+      writeFileSync(dest, fc, 'utf8')
+    }
+    writeFileSync(join(localDir, 'market.json'), JSON.stringify({ name, version: plan.version, dependencies: Object.fromEntries((plan.deps ?? []).map((d: string) => [d, '*'])), entry: plan.entry, checksum: actual, entryFile, compose: undefined }, null, 2), 'utf8')
+  } catch (err) {
+    rmSync(localDir, { recursive: true, force: true })
+    throw err
+  }
   const r = await installMarket(ctx, name)
   return { ...r, checksumVerified: true, compose: undefined }
 }
-
 /* compose 运行时编排：加载期按拓扑 + compose 顺序执行 */
 const composeListeners: Record<string, Array<(evt: any) => void>> = {}
 function emitEvent(plugin: string, evt: string, payload: Record<string, unknown> = {}): void {
@@ -1167,7 +1250,7 @@ function mergeSkillDocV2(name: string, events: Array<{ ts: string; type: string;
 async function finalizeSkillSessionV2(opts: { name: string; description?: string; tags?: string[] }): Promise<{ ok: boolean; path: string; merged: boolean; tags: Record<string, number>; provider: string }> {
   const evs = (typeof events !== 'undefined' ? events : []).slice(-50)
   let summary = ''
-  try { summary = await skillSummaryProvider(evs) } catch { summary = '[provider 异常]' }
+  try { summary = await summaryProvider(evs) } catch (err) { summary = '[provider 异常] ' + String(err) }
   const r = await mergeSkillDocV2(opts.name, evs, summary)
   lifecycle('skills', '会话经验落盘 V2（显式触发）: ' + opts.name + (r.merged ? '（合并）' : '（新建）') + ' tags=' + JSON.stringify(r.tags))
   recordEvent('skill_finalized', { skill: opts.name, merged: !!r.merged, tags: opts.tags })
@@ -1243,6 +1326,33 @@ function setSkillSummaryProvider(fn: (ev: Array<{ ts: string; type: string; payl
   summaryProviderName = fn === mockSummaryProvider ? 'mock' : 'injected'
 }
 function skillSummaryProviderName(): string { return summaryProviderName }
+
+/* 真实子 Agent 摘要 provider：宿主 agents/subagents 可用时自动接管，否则保留 mock。
+ * 使用 spawn provider + outputSchema 结构化输出，根治子 Agent 推理过程泄漏到摘要。 */
+function installRealSubagentProvider(ctx: any): void {
+  try {
+    const agents = ctx.get('agents')
+    const subs = ctx.get('subagents')
+    if (!agents?.currentInitiator || !subs?.startActivation) return
+    const schema: any = { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] }
+    const realProvider = async (ev: Array<{ ts: string; type: string; payload: Record<string, unknown> }>) => {
+      if (!Array.isArray(ev) || ev.length === 0) return '[real-subagent] 无开发事件，摘要为空。'
+      const parent = agents.currentInitiator()
+      if (!parent) return '[real-subagent] 无可用父 Agent，摘要跳过。'
+      const task = '你是技能文档摘要器。只根据给定插件开发事件输出一段中文摘要，不超过120字，包含关键动作与结果；禁止复述任务、禁止分析过程、禁止前后缀。事件：' + JSON.stringify(ev.slice(-50))
+      const a = await subs.startActivation({ provider: 'spawn', parent, label: 'skill-summary-real', delivery: 'caller', signal: AbortSignal.timeout(180000), outputSchema: schema, prompt: [{ type: 'text', text: task }] })
+      const r = await a.result
+      const structured = r.structured && typeof (r.structured as any).summary === 'string' ? String((r.structured as any).summary).trim() : ''
+      const text = structured || ((r.output || []).map((b: any) => typeof b === 'string' ? b : (b.text || '')).filter(Boolean).join('\n').trim())
+      return '[real-subagent] ' + (text || r.diagnostic || '(empty)')
+    }
+    setSkillSummaryProvider(realProvider)
+    lifecycle('workbench', '真实子 Agent 摘要 provider 已接管（spawn + outputSchema）')
+  } catch (err) {
+    lifecycle('workbench', '真实子 Agent 摘要 provider 不可用，保留 mock: ' + String(err))
+  }
+}
+
 
 /* SKILL.md 生成器：模板渲染 + 落盘（生成器本身不调用模型） */
 async function generateSkillDoc(input: { name: string; description?: string; tags?: string[]; events?: Array<{ ts: string; type: string; payload: Record<string, unknown> }> }): Promise<{ ok: boolean; path?: string; error?: string }> {
@@ -1496,9 +1606,10 @@ function marketList(): Array<Record<string, unknown>> {
   } catch {}
   return out
 }
-/* checksum 校验：重算 package.json 内容 sha256，与清单不一致即拒绝 */
-function verifyChecksum(pkgDir: string, expected: string): boolean {
-  const pj = join(pkgDir, 'package.json')
+/* checksum 校验：重算清单指定文件（默认 package.json）内容 sha256，与清单不一致即拒绝
+ * 远程安装的 entry 可能是 index.ts/index.js（清单用 entryFile 记录），故允许指定文件名。*/
+function verifyChecksum(pkgDir: string, expected: string, fileName?: string): boolean {
+  const pj = join(pkgDir, String(fileName || 'package.json'))
   if (!existsSync(pj)) return false
   const actual = sha256Text(readFileSync(pj, 'utf8'))
   return actual === String(expected ?? '').toLowerCase()
@@ -1517,8 +1628,8 @@ async function installMarket(ctx: any, name: string, remoteUrl?: string): Promis
     entry = readMarketManifest(pkgDir)
     if (!entry) { const e: any = new Error('市场中无此插件: ' + name); e.status = 404; throw e }
   }
-  if (!verifyChecksum(pkgDir || join(MARKET_DIR, name), String(entry.checksum ?? ''))) {
-    const e: any = new Error('checksum 校验失败：清单与 package.json 内容不一致'); e.status = 412; throw e
+  if (!verifyChecksum(pkgDir || join(MARKET_DIR, name), String(entry.checksum ?? ''), String(entry.entryFile ?? '') || undefined)) {
+    const e: any = new Error('checksum 校验失败：清单与被校验文件内容不一致'); e.status = 412; throw e
   }
   const deps = Object.keys(entry.dependencies ?? {})
   const roots = [name]

@@ -291,6 +291,80 @@ test("远程市场 checksum 不匹配拒绝安装（412）", async () => {
   } finally { server.close() }
 })
 
+test("远程市场 .ts 入口：源码落盘 + 合成 package.json + 附属文件校验后安装激活", async () => {
+  const { createServer } = await import("node:http")
+  const name = "remote-ts"
+  const src = "export const name = 'remote-ts'\nexport function apply(ctx) { return () => {} }\n"
+  const extra = "# remote-ts notes\n"
+  const checksum = sha(src)
+  const files = [{ path: name + "/README.md", checksum: sha(extra) }]
+  const index = JSON.stringify({ entries: [{ name, version: "1.2.3", dependencies: {}, entry: name + "/index.ts", checksum, files }] })
+  const server = createServer((req, res) => {
+    const p = new URL(req.url, "http://127.0.0.1").pathname
+    if (p === "/market/index.json") { res.writeHead(200, { "content-type": "application/json" }); return res.end(index) }
+    if (p === "/market/" + name + "/index.ts") { res.writeHead(200, { "content-type": "text/plain" }); return res.end(src) }
+    if (p === "/market/" + name + "/README.md") { res.writeHead(200, { "content-type": "text/plain" }); return res.end(extra) }
+    res.writeHead(404); res.end("not found")
+  })
+  await new Promise((r) => server.listen(0, r))
+  const url = "http://127.0.0.1:" + server.address().port + "/market/index.json"
+  try {
+    rmSync(join(DATA_ROOT, "workspaces", name), { recursive: true, force: true })
+    rmSync(join(DATA_ROOT, "library", name), { recursive: true, force: true })
+    const r = await lib.installFromMarket(ctx, name, url)
+    assert.equal(r.ok, true)
+    assert.equal(r.checksumVerified, true)
+    assert.equal(r.activated, true, ".ts 入口应走同一 Fiber 激活")
+    assert.equal(readFileSync(join(DATA_ROOT, "market", name, "index.ts"), "utf8"), src, "entry 原文落盘为 index.ts")
+    const pj = JSON.parse(readFileSync(join(DATA_ROOT, "market", name, "package.json"), "utf8"))
+    assert.equal(pj.name, name)
+    assert.equal(pj.version, "1.2.3")
+    assert.equal(pj.main, "index.ts")
+    assert.equal(readFileSync(join(DATA_ROOT, "market", name, "README.md"), "utf8"), extra, "附属文件落盘")
+    assert.ok(existsSync(join(DATA_ROOT, "workspaces", name, "index.ts")), "工作区落盘 index.ts")
+  } finally { server.close() }
+})
+
+test("远程市场附属文件 checksum 不匹配 → 412 且不残留半成品目录", async () => {
+  const { createServer } = await import("node:http")
+  const name = "remote-files-bad"
+  const src = "export const name = 'remote-files-bad'\nexport function apply() {}\n"
+  const index = JSON.stringify({ entries: [{ name, version: "1.0.0", dependencies: {}, entry: name + "/index.ts", checksum: sha(src), files: [{ path: name + "/README.md", checksum: "0".repeat(64) }] }] })
+  const server = createServer((req, res) => {
+    const p = new URL(req.url, "http://127.0.0.1").pathname
+    if (p === "/market/index.json") { res.writeHead(200, { "content-type": "application/json" }); return res.end(index) }
+    if (p === "/market/" + name + "/index.ts") { res.writeHead(200, { "content-type": "text/plain" }); return res.end(src) }
+    if (p === "/market/" + name + "/README.md") { res.writeHead(200, { "content-type": "text/plain" }); return res.end("# x\n") }
+    res.writeHead(404); res.end("not found")
+  })
+  await new Promise((r) => server.listen(0, r))
+  const url = "http://127.0.0.1:" + server.address().port + "/market/index.json"
+  try {
+    await assert.rejects(async () => { await lib.installFromMarket(ctx, name, url) }, (e) => e.status === 412, "附属文件 checksum 412 拒绝")
+    assert.equal(existsSync(join(DATA_ROOT, "market", name)), false, "失败不留半成品目录")
+    assert.equal(existsSync(join(DATA_ROOT, "library", name)), false, "失败不入库")
+  } finally { server.close() }
+})
+
+test("远程市场附属文件路径穿越被拒（400）", async () => {
+  const { createServer } = await import("node:http")
+  const name = "remote-files-evil"
+  const src = "export const name = 'remote-files-evil'\nexport function apply() {}\n"
+  const index = JSON.stringify({ entries: [{ name, version: "1.0.0", dependencies: {}, entry: name + "/index.ts", checksum: sha(src), files: [{ path: "../evil.txt" }] }] })
+  const server = createServer((req, res) => {
+    const p = new URL(req.url, "http://127.0.0.1").pathname
+    if (p === "/market/index.json") { res.writeHead(200, { "content-type": "application/json" }); return res.end(index) }
+    if (p === "/market/" + name + "/index.ts") { res.writeHead(200, { "content-type": "text/plain" }); return res.end(src) }
+    res.writeHead(404); res.end("not found")
+  })
+  await new Promise((r) => server.listen(0, r))
+  const url = "http://127.0.0.1:" + server.address().port + "/market/index.json"
+  try {
+    await assert.rejects(async () => { await lib.installFromMarket(ctx, name, url) }, (e) => e.status === 400, "路径穿越 400 拒绝")
+    assert.equal(existsSync(join(DATA_ROOT, "market", "evil.txt")), false, "穿越文件未落盘")
+  } finally { server.close() }
+})
+
 test("composePlan 存在且为函数", () => {
   assert.equal(typeof lib.composePlan, "function")
 })

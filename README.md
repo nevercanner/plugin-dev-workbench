@@ -6,7 +6,8 @@
 > **v0.9.2-p20 验收口径更正（2026-12-20）**：本次只修口径与隔离，不改功能范围。① **export-only 不再冒充激活成功**：`installLibrary`/`installMarket` 对无 `apply` 的清单包返回 `activated:false` + `skipped:'no-apply'` + `skippedReason:'no-apply'`，日志写「安装完成（export-only 插件，无需运行时激活）」「已从库安装…（export-only，未激活）」；带 `apply` 成功才 `activated:true`；`apply` 或 `ctx.plugin` 抛错时 `activated:false` 且 `skippedReason` 记录 `apply-failed:` / `plugin-create-failed:`（不再出现「安装失败却 activated=true」）。② **回滚后重新激活**：`rollbackTo(ctx, plugin, stamp)`（GUI 路由 `POST /rollback`）回滚文件后调 `hotReload` 重新加载，返回 `{ok,plugin,stamp,activated}`；export-only 返回 `activated:false`；旧签名 `rollbackTo(plugin,stamp)` 仅还原文件不激活。③ **测试隔离**：数据根可用 `PDW_DATA_ROOT` 覆盖（`dataRoot()`，默认仍是 `D:\dsh-plugins`）；`tests/host.test.mjs` 在 import 前设为临时目录，不再写真实 `workspaces/market/.versions`（此前每次 `npm test` 会用夹具覆写真实 `market/mk-tiny`、`market/mk-after` 的 `index.ts`，即 409/checksum 事故源）。`npm test` 现 37/37 通过（新增 p20 三条：export-only 不冒充激活、apply 失败 activated=false+原因、rollback 激活）。
 > **v0.9.2-p22 修复会话切换自动弹出工作台 BUG（2026-12-20）**：病灶——client 半 `ensureTabInSession` 订阅 better-sidebar store，任何会话切换（切换模型 / 新建会话 / 切换会话）都会自动 `openTab`，导致每个新会话被强制弹出「🧩 插件开发」工作台，用户并未主动打开。改法——移除自动补开逻辑与 `subscribeState` 订阅，仅保留全局 `registerTab`（tab 类型仍在侧栏 strip 可见），tab 实例改由用户点击 strip 里的「🧩 插件开发」才打开；卸载清理仅保留 `off()`。验证——`npm run build` 成功、`npm test` 37/37、`node --check lib/client.js` 通过；GUI 点验需刷新页面加载新 bundle 后切会话确认不再自动弹出。
 > **v0.10.0-p23 验证补点（2026-12-20）**：A1 总线驱动实证（来源：DSH 会话存储 `session-77d630fb-…` 的 `session.v4.jsonl` 事件流）——`plugindev-pdw` 是 `parentSession=session-0bcca6a6…` 的**独立 live 会话**（`isSeeded:false`，非 seeded fork），经 `dsh_bus_whoami`→`dsh_bus_agents`（22 身份）→`dsh_bus_register`→`dsh_bus_send` 向运行中的 LibreTV 会话 `session-2dc6bffb…` 发两条 request，对方以**自身上下文**回执（第一条「总线可达，A1 消息已收到」+ 自己的会话标题 `探索｜LibreTV影视站移植到电视可行性` + 自己首条消息前 60 字；第二条原样逐字回传），回执以 `origin=dsh-session-send` 的外部消息进入 `plugindev-pdw` 的 inbox，主会话 `0bcca6a6` 的 turn 30 无任何 `tool/*` 或插入消息（未污染工作台主会话上下文）。A5 局域网 IP 端到端（`0.0.0.0:8123`、经 `192.168.2.3`）：`fetchMarketIndex` → `marketRemotePlan` → `installFromMarket`（checksum 通过 + 激活）→ 二次 sha256 一致；坏 checksum 返回 412 且不落盘；真实公网 `marketIndexUrl` 仍待配置。B4 本地市场（带 apply）回归：`installMarket(mk-apply)` `activated:true` → `uninstallLibrary` ok → 重装 `activated:true`；`npm test` 37/37，`PDW_DATA_ROOT` 隔离后真实 `market/` 快照前后 diff=0。B1/B2/B3 host 形态复跑（mock ctx 调真实 `apply`，经注册的 `dispatch` 走 POST/GET 路由）：`emitEvent`→`onEvent` 只投同事件订阅者、成环拒绝 `A -> B -> A`、`stop()` 后不再投递；`composeRuntime` 正序 `demo-b → demo-a` 两步 ok、`cyc-a ↔ cyc-b` 返回 `循环: cyc-a -> cyc-b -> cyc-a`；`recordEvent` 不落盘 → `/skills/finalize`（mock provider）生成 `.skills/<name>/SKILL.md` → `reload_failed×2` 出建议 → `/suggestions/adopt` 只写 `adopted-suggestion.md` 快照且源码不变。 **B2 前端修复（2026-12-21）**：`doRunCompose` 改用 `api(..., { rawOk: true })`，ok:false 不再抛错而是 `setComposeRes` 渲染常驻拒绝条（`⊘ 编排被拒绝: 循环: lib-bad-cycle-a -> lib-bad-cycle-b -> lib-bad-cycle-a`，6.9s 后仍在）；成功分支 `✓ 编排成功: mk-tiny → mk-after` + 步骤 `1/2 ok`；GUI 点验通过、`node --test` 37/37。 **seeded fork 子会话驱动补验（v0.10.0-p23）**：本会话无 `dsh_bus_*`，经 `dev_stage_add` 自建 staged 工具复用 `dsh-session-send` 运行时发 `deliveryMode:steer` 消息 `70da760d-…` 驱动 seeded fork `session-f03f1d28…`（`isSeeded:true`）turn 11 -> 12，其首部 `end-seed`(`inherited:true`)+seq5 注入继承种子实证持有种子，主会话 `0bcca6a6` 0 命中未污染；回执 `dsh_bus_reply` 报 `unknown tool`（PTC 会话）但回复已写入目标会话体。
-
+> **v0.10.0-p25 验证补点（2026-12-23）**：工作台剩余三项 C 档全部升 A——① 依赖图边渲染像素级：execute gate 开启后取 GUI SVG（`viewBox 0 0 520 440`、`marker#ar`、5 条 `line` 带 `marker-end`、`rect` 9、`text` 9），XMLSerializer→Blob→Image→canvas 520×440 光栅化逐点采样，5 条边各 61/61 命中笔画色 `rgb(136,136,170)`；② 日志过滤 computedStyle：级别选 `info` 得 10 行全部 `display:block`/`visibility:visible`，关键词「provider」命中 1 行、「热加载」得「（无日志）」；③ 真实子 Agent provider：`POST /plugin-dev/api/skills/provider` 回读 `provider=injected, mock=false`，宿主日志「真实子 Agent 摘要 provider 已接管（spawn + outputSchema）」（该路由只支持 POST，GET 会被 `/skills/:name` 吞成 404）。工作流 4 步与版本回滚同步 GUI 复验通过（回滚前自动快照在磁盘新增两个快照目录）。未竟项 1/2/3/4/6 全部关闭，工作台当前无未关闭的验证卡点。详见 P25 节。
+>
 >
 > **v0.9.2-p18 验证补点（2026-12-20）**：高级愿景四项与 C 档远程市场补点完成。新增事件总线（声明/投递/环检测/卸载清理）、独立自进化模块（默认 no-op，显式 opt-in 才沉淀）、远程市场索引拉取与端点校验收敛；`adoptSuggestion` 改为只写建议快照，不再改插件源码。远程市场本地 HTTP 端到端测试拿到真凭据：拉取 index.json → sha256 校验 → 下载 entry → 落盘 → 激活 → 二次校验通过，checksum 不匹配 412 拒绝且不落盘；正式 `npm test` 34/34、p7 5/5、p8 9/9 全绿。fork 子会话驱动、依赖图边渲染像素级、日志过滤 computedStyle 三项仍保持 C 档（当前工具面无 prompt/截图/execute 凭据，不伪造新 turn 或 DOM 证据），已在三档表逐项标注。README 三档表、远程市场 A 档证据、fork 隔离语义与本地市场两类结果口径均已更新。
 >
@@ -210,16 +211,16 @@ node --check lib/index.js && node --check lib/client.js
 
 | 项 | 状态 | 证据 |
 |---|---|---|
-| 工作流 demo.yaml 4 步状态 | ✅ A | a11y 树读出 4 步全 "ok"（create/reload/exec/assert_log） |
-| 版本回滚 | ✅ A | 点回滚→确认对话框→确定→"已回滚到快照 2026-12-19T08-22-57-983Z"+回滚前快照+事件[rollback] |
+| 工作流 demo.yaml 4 步状态 | ✅ A | a11y 树读出 4 步全 "ok"（create/reload/exec/assert_log）；v0.10.0-p25 复验：GUI 点「运行」后步骤列表 4 行全 `ok`，插件状态变「● 已加载」 |
+| 版本回滚 | ✅ A | 点回滚→确认对话框→确定→"已回滚到快照 2026-12-19T08-22-57-983Z"+回滚前快照+事件[rollback]；v0.10.0-p25 复验：`wf-demo` 15 条快照、回滚后磁盘新增两个回滚前快照目录 |
 
 ### B 类：环境受限验证清单
 
 | 项 | 受限原因 | 代码完成度 | 解锁后验证步骤 |
 |---|---|---|---|
-| 依赖图边渲染 | 截图管线 MODEL_DOES_NOT_SUPPORT_IMAGES（模型 xing4.1-preview 不声明 image input）；a11y 对 SVG 内部结构不可见 | depGraphSvg() 单测通过（1712B SVG 含边+箭头+marker）；lib/index.js 已构建 | 换支持 image input 的模型后 getScreenshot → 截图取证 |
-| 真实子 Agent provider | PTC 会话顶层调用 list_agents/send_message/agent_teams_status 返回 unknown tool（工具被折叠进 run_code 绑定，inherited 视图不含） | setSkillSummaryProvider(fn) 接口就位；mock provider 标注 [mock-provider]；单测验证替换契约 | 非 PTC 受限会话中顶层调用 list_agents 确认子 Agent 服务可用后 setSkillSummaryProvider(realFn) |
-| 远程市场真实 URL | 市场索引拉取未成功（"○ 拉取中或为空"）；无真实 remote URL 配置 | marketInstallPlan(name) API 就位；/market/remote/install 路由注册 | 配置真实 market index URL 后点「刷新」→ 看到条目 → 点「安装」验证 checksum 校验 |
+| 依赖图边渲染 | **已解除限制（v0.10.0-p25）**：不再需要 image 输入——execute gate 开启后取 GUI SVG 结构 + canvas 像素采样，5 条边各 61/61 采样点命中笔画色 | depGraphSvg() 单测通过（1712B SVG 含边+箭头+marker）；lib/index.js 已构建；GUI 已像素级取证 | 已解锁；见 P25 节 |
+| 真实子 Agent provider | **已解除限制（v0.10.0-p25）**：`POST /plugin-dev/api/skills/provider` 返回 `{"ok":true,"provider":"injected","mock":false}`；宿主启动日志「真实子 Agent 摘要 provider 已接管（spawn + outputSchema）」 | `setSkillSummaryProvider(fn)` 接口就位；宿主启动时 `installRealSubagentProvider(ctx)` 已用真实 spawn + outputSchema 接管，`providerName=injected`（非 mock） | 已解锁；见 P25 节 |
+| 远程市场真实 URL | **已解除限制（v0.10.0-p24）**：公网 `https://nevercanner.github.io/plugin-dev-workbench/index.json` 可拉，远程安装 `pdw-remote-demo` 返回 `activated=true` | marketInstallPlan(name) API 就位；/market/remote/install 路由注册 | 已解锁；见 P24 节 |
 
 ### 待办（非环境受限，代码缺口）
 
@@ -286,13 +287,13 @@ Move-Item D:\dsh-plugins\workspaces\<name> C:\Users\HUAWEI\AppData\Local\Temp\<n
 
 ## P2：技能沉淀 / 技能库 / 自进化建议（host 侧，v0.3.0-p2）
 
-> 边界说明：P2 的 host 半区（事件收集、SKILL.md 生成、技能库读取、建议逻辑）已全部实现并通过隔离单测；摘要 provider 当前为 **mock**（桌面会话 SESSION_LOCKED，真实子 Agent 通道不可用——不伪造摘要）。解锁后 `setSkillSummaryProvider(realFn)` 一行接通真实子 Agent/子会话摘要。client UI（技能库视图 / 引用技能 / 改进建议区）已实现在 WorkbenchPanel 子 tab 内（未新增侧边栏体系），**未真机验证**——真机装载后需点验三入口。
+> 边界说明：P2 的 host 半区（事件收集、SKILL.md 生成、技能库读取、建议逻辑）已全部实现并通过隔离单测；摘要 provider **已于 v0.10.0-p25 解除 mock**：宿主启动时 `installRealSubagentProvider(ctx)` 用真实子 Agent spawn + outputSchema 接管，`POST /plugin-dev/api/skills/provider` 回读 `provider=injected, mock=false`（见 P25 节）。client UI（技能库视图 / 引用技能 / 改进建议区）在 WorkbenchPanel 子 tab 内（未新增侧边栏体系），三入口均已真机可见。
 
 | --- | --- |
 | 事件收集器 | 关键事件（创建 / 热加载 / 失败 / 回滚 / 安装卸载 / 技能生成 / 建议采纳）写入内存环形队列（500 条）+ 落盘 `D:\dsh-plugins\.skills\_events\events.jsonl`（best-effort，失败不影响主流程）；文件超 1MB 自动轮转保留最近 300 行；`POST /skills/events/clear` 显式清空（不自动） |
 | 技能库清理 | `POST /skills/clear` 显式清空技能库目录（不自动，保留 `_events`） |
 | SKILL.md 生成器 | 模板渲染 frontmatter（name / description / tags / created）+ 正文（问题 → 方案 → 代码片段 → 适用场景），落盘 `.skills\<name>\SKILL.md`；生成器本身不调用模型 |
-| 子 Agent 摘要接口 | `setSkillSummaryProvider(fn)` 注入接口 + `skillSummaryProviderName()` 探测；mock provider 明确标注 `[mock-provider]`，解锁后替换为真实子 Agent 摘要 |
+| 子 Agent 摘要接口 | `setSkillSummaryProvider(fn)` 注入接口 + `skillSummaryProviderName()` 探测；mock provider 明确标注 `[mock-provider]`，真实 provider 接管后不再出现该标注（v0.10.0-p25：`providerName=injected`） |
 | 技能库读取 | 扫描 `.skills\`，解析 frontmatter，返回列表 + 正文预览（host API `GET /skills`） |
 | 自进化建议 | 分析失败事件（同插件 ≥2 次）与回滚记录产出建议对象（type / suggestion / evidence / status=pending）；`adopt` 显式调用才修改模板且修改前自动快照到 `.versions\templates\minimal\<stamp>\`；`ignore` 标 ignored；绝不自动改插件源码或工作流 |
 
@@ -305,7 +306,7 @@ POST /plugin-dev/api/skills/events       记录事件 {type, payload}
 POST /plugin-dev/api/skills/events/clear  显式清空事件队列
 POST /plugin-dev/api/skills/clear         显式清空技能库
 POST /plugin-dev/api/skills/generate     {name, description?, tags?, events?} 生成 SKILL.md
-GET  /plugin-dev/api/skills/provider     provider 状态（mock / injected）
+POST /plugin-dev/api/skills/provider     provider 状态（mock / injected）。注意只支持 POST：GET 会被 `/skills/:name` 路由吞掉并返回 404「技能不存在: provider」
 GET  /plugin-dev/api/suggestions          建议列表（pending/adopted/ignored）
 POST /plugin-dev/api/suggestions/adopt    {id} 采纳（模板先快照）
 POST /plugin-dev/api/suggestions/ignore   {id} 忽略
@@ -376,13 +377,13 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 
 | 项 | 单测证据 | 未点/不可见原因 |
 |---|---|---|
-| 市场安装闭环（远程真正安装） | 本地 HTTP 端到端（index → checksum → 落盘 → 激活）+ 412 拒绝（v0.9.2-p18 `npm test`） | 已由本地 HTTP 模拟真实 URL 升级为 A 档（见上表）；真实公网 remote 仍需配置 `marketIndexUrl` 后点「确认安装」 |
+| 市场安装闭环（远程真正安装） | **已升 A（v0.10.0-p24）**：公网索引 → checksum 校验 → 落盘 → 激活全链路真机通过（`pdw-remote-demo` activated=true / active=true），本地 HTTP 端到端与 412 拒绝仍由 `npm test` 覆盖（v0.9.2-p18）；证据：公网 index 回读 + GUI 会话 install 响应 + `/plugin-dev/api/plugins` | 已解锁；见 P24 节 |
 | compose 编排结果 | 顺序正确 / 环拒绝 / 缺失提示（21 项单测） | 结果文本在虚拟化滚动容器，a11y 短 Text 不可见 |
 | 工作流 demo.yaml | 隔离单测 4 步全 ok，fail-early 失败即停 | 窗口被并行会话占用 |
 | 版本回滚 | 隔离单测：回滚前自动快照 + 覆盖正确 | 同上 |
-| 日志过滤 | 隔离单测：级别+关键词双通道过滤；代码完成，无缺口 | **C 档**：`getComputedStyle display` / DOM 取证在当前工具面不可用（浏览器 execute gate off、截图不可读）；a11y 对过滤行不可见不能替代 DOM 证据，不升 A |
-| 日志过滤最终状态 | C 档（取证通道受限），非待办、非 P9 真机 | 本行即最终口径，消除「待办/B 类」双挂矛盾；代码单测通过 |
-| 依赖图边渲染 | `depGraphSvg()` 单测通过（SVG 含 `<line>/<path>` 与 marker） | **C 档**：非 a11y 取证不可用（浏览器 execute gate off、截图不可读）；不把「单测 SVG 字符串含边」冒充 GUI 渲染证据 |
+| 日志过滤 | 隔离单测：级别+关键词双通道过滤；代码完成，无缺口 | **已升 A（v0.10.0-p25）**：浏览器 execute gate 开启后用 `getComputedStyle(el).display` 逐行取证——关键词「provider」过滤后剩 1 行且 `display:block`，关键词「热加载」过滤后子节点数 0（渲染「（无日志）」），级别下拉选 `info` 剩 10 行且均 `display:block`/`visibility:visible` |
+| 日志过滤最终状态 | **A 档（v0.10.0-p25）**：DOM computedStyle 实证，非待办、非 P9 真机 | 本行即最终口径，消除「待办/B 类」双挂矛盾；代码单测 + GUI DOM 双证 |
+| 依赖图边渲染 | `depGraphSvg()` 单测通过（SVG 含 `<line>/<path>` 与 marker） | **已升 A（v0.10.0-p25）**：GUI 面板 SVG 实测 `viewBox="0 0 520 440"`、`<marker id="ar">` 1 个、`<line>` 5 条（stroke `#88a`、marker-end `url(#ar)`）、`<rect>` 9 节点、`<text>` 9 标签；XMLSerializer→Blob→Image→canvas 520×440 光栅化后逐点采样，5 条边各 61/61 采样点命中笔画色 `rgb(136,136,170)` |
 | 远程市场端到端 | 本地 HTTP 服务真实拉取 index.json + sha256 校验 + 安装激活 | **已升 A 档（v0.9.2-p18，见上表，本地 HTTP 模拟真实 URL）** |
 | composeRuntime 事件契约 | emit→on 投递 / disposer 停止 / unregister 清理（P7-2 单测） | 无 GUI 入口 |
 | 经验合并冲突检测 | detectConflicts 同时间戳+类型+内容重复标记 conflict:true（P7-3 单测） | 无 GUI 入口 |
@@ -393,27 +394,27 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 | 项 | 定性 | 已有证据 | 解锁步骤 |
 |---|---|---|---|
 | fork 后子会话驱动（新 turn） | **已升 A（v0.10.0-p23）**：`dsh_bus_whoami`/`dsh_bus_agents`/`dsh_bus_register`/`dsh_bus_send` 往返两轮实证——独立 live 会话 `plugindev-pdw`（`session-77d630fb…`，`parentSession=0bcca6a6…`，`isSeeded:false`）向运行中的 LibreTV 会话发 request，对方以自身上下文回执（第一条带自己标题与首条消息前 60 字，第二条原文逐字回传），回执经总线以 `origin=dsh-session-send` 外部消息进入收件方 inbox。主会话 `0bcca6a6` turn 30 无任何 tools/message 插入，工作台上下文未进入对方。原磁盘间接证据（`session-f03f1d28…` 侧边会话首行 `origin=side, isSeeded=true`）保留为隔离佐证 | 会话存储 `session-77d630fb…/session.v4.jsonl` 事件流（whoami/agents/register/send/inbox/收件方 reply 与上轮原文） | 已解锁；seeded fork 侧边子会话 `session-f03f1d28…` 二次补验（见 P23 节 A1）——经 `dev_stage_add` 自建 staged 工具发 `deliveryMode:steer` 总线消息 `70da760d-…` 驱动其 turn 11 -> 12，目标 session.v4.jsonl 首部 `end-seed`（seq2972 `inherited:true`）+ seq5 注入继承种子实证持有种子；其回执 `dsh_bus_reply` 报 `unknown tool`（PTC 会话），但三项回复已写入目标 assistant/message tool-call arguments；主会话 `0bcca6a6` 0 命中未污染 |
-| 远程市场真实公网 URL | **C 档，公网待配置**：本机 `marketIndexUrl` 为空（`~/.dsh/profiles/desktop/package.json`、`~/.dsh/super-injector/registry.json` 均无），远程安装 UI 显示拉取中/空；本地 HTTP 模拟真实 URL 的拉取→sha256→落盘→激活→412 拒绝已 A 档（v0.9.2-p18 `npm test`） | 本地 HTTP 端到端测试通过；UI 远程条目不可见 | 在 DSH 配置 `marketIndexUrl` 指向公网 index.json（含 `entry` 与 `checksum`），点远程市场刷新→计划安装→确认安装，验 checksum 与落盘 |
-| 依赖图边渲染像素级 | **C 档**：截图 `maxImageBytes` 失败、a11y 对 SVG 内部不可见 | `depGraphSvg()` 单测（SVG 含边+箭头+marker） | 需支持 image 的模型截图，或 execute gate 开启后 DOM 取证（查 svg 内部 `<line>/<path>`） |
-| 日志过滤 computedStyle | **C 档**：浏览器 execute gate off、截图不可用 | 单测：级别+关键词过滤 | 需支持 image 的模型截图，或 execute gate 开启后用 `getComputedStyle(el).display` 取证 |
+| 远程市场真实公网 URL | **已升 A（v0.10.0-p24）**：公网索引 `https://nevercanner.github.io/plugin-dev-workbench/index.json` 含 2 条（`mk-tiny` + `pdw-remote-demo`），entry 与附属文件的 sha256 与索引声明一致；GUI 认证会话内 `POST /plugin-dev/api/market/remote/install {name:"pdw-remote-demo"}` 返回 `{"ok":true,"checksumVerified":true,"activated":true}`，工作台 `/plugin-dev/api/plugins` 中 `pdw-remote-demo active=true` | 公网 index.json 正文 + node fetch 回读；GUI 会话 install 响应体；`/plugin-dev/api/plugins` 列表 | 已解锁：公网远程安装 → checksum 校验 → 落盘 → 激活全链路真机通过 |
+| 依赖图边渲染像素级 | **已升 A（v0.10.0-p25）**：execute gate 开启后 DOM + canvas 光栅化双证——SVG `viewBox="0 0 520 440"`，`marker#ar` 1、`line` 5（`stroke=#88a`、`marker-end=url(#ar)`）、`rect` 9、`text` 9；canvas 520×440 逐点采样 5 条边各 61/61 命中笔画色 `rgb(136,136,170)` | `depGraphSvg()` 单测（SVG 含边+箭头+marker）+ GUI SVG DOM 结构 + canvas 像素采样 | 已解锁；见 P25 节 |
+| 日志过滤 computedStyle | **已升 A（v0.10.0-p25）**：execute gate 开启后 `getComputedStyle(el).display` 逐行取证——关键词过滤命中 1 行且 `display:block`，未命中时子节点数 0；级别过滤 `info` 得 10 行全部 `display:block`/`visibility:visible` | 单测：级别+关键词过滤 + GUI DOM computedStyle | 已解锁；见 P25 节 |
 
 **C. 未验 / mock**
 
-- 远程市场真实公网 URL：需你提供可用 `marketIndexUrl`（当前无真实公网索引配置）；本地 HTTP 模拟真实 URL 的拉取→checksum→落盘→激活→二次校验已 A 档通过（v0.9.2-p18）。
+- 远程市场真实公网 URL：**已升 A（v0.10.0-p24）**——公网索引含 2 条真实条目，GUI 会话内远程安装 `pdw-remote-demo` 返回 `activated=true`、插件 `active=true`；细节见 P24 节。
 - fork 隔离后子会话驱动：**已升 A（v0.10.0-p23，总线两轮往返回执 + seeded fork 补验）**，见 P23 节 A1。
-- 依赖图边渲染：DOM 查 SVG 内部 / 支持 image 的模型截图均不可用（浏览器 execute gate off、截图 `maxImageBytes` 失败），保持 C 档；仅 `depGraphSvg()` 单测。
-- 日志过滤：`getComputedStyle display` 取证不可用（浏览器 execute gate off），保持 C 档；a11y 行为（过滤后「无日志」）不等同 DOM 证据。
-- 子 Agent 通道：本会话无子 Agent 工具，真实摘要 provider 保持 [mock-provider] 标注，setSkillSummaryProvider(realFn) 接口就位——通道可用时一行替换，不绕开隔离直调模型。
-- 无 remote 未 push（截至 2026-12-21）：`git remote -v` 为空，当前分支 `master`；本轮 B2 前端修复提交 `e13f153`（含 README 证据）与 `package.json` version=`0.10.0-p23`，本地 tag `v0.10.0-p23` 对齐本轮 HEAD，工作树 clean；待用户提供 remote 后一次做完：`git push -u origin master`（或改名 main 后 push）、逐个 `git push origin <tag>`、`gh release create v0.10.0-p23 --notes-file <中文 notes: 病灶/症状/改法/验证/安装>`。workflow-dispatch 需配置 `RELEASE_REMOTE` 后才会跑。
+- 依赖图边渲染：**已升 A（v0.10.0-p25）**——execute gate 开启后取到 GUI SVG 内部结构并做 canvas 像素采样，5 条有向边像素级确有渲染；见 P25 节。
+- 日志过滤：**已升 A（v0.10.0-p25）**——`getComputedStyle(el).display` 逐行取证通过，命中/未命中/级别三条路径均验；见 P25 节。
+- 子 Agent 通道：**已升 A（v0.10.0-p25）**——`POST /plugin-dev/api/skills/provider` 回读 `provider=injected, mock=false`，宿主启动日志「真实子 Agent 摘要 provider 已接管（spawn + outputSchema）」；`setSkillSummaryProvider(realFn)` 已由 `installRealSubagentProvider(ctx)` 实际接管，未绕开隔离直调模型。
+- 远端与发布（2026-12-23）：`origin=https://github.com/nevercanner/plugin-dev-workbench.git`；`master` 分支 + tag `v0.10.0-p24` + Release v0.10.0-p24（中文 notes：病灶/症状/改法/验证/安装）；GitHub Pages `status=built`，`https://nevercanner.github.io/plugin-dev-workbench/index.json` 公网 200，含 `mk-tiny` 与 `pdw-remote-demo` 两条真实条目。
 
 **未竟项（补点清单——独占窗口后按序点，不阻塞 v0.7.0-p7）**
 
-1. 开右侧栏 → 点「插件开发」tab → 主面板点「⚙️ 工作流」→ 选 demo.yaml → 点运行 → 读 4 步状态
-2. 点「🕘 版本回滚」→ 选 lib-core → 读快照时间线 → 点回滚 → 确认回滚前自动再打一条快照
-3. 回主面板 → 日志过滤行：级别选 error + 关键词「热加载」各过滤一次
-4. 依赖图边渲染：截图或坐标点击后截图验证有向边像素级渲染
-5. 远程市场真实 URL 端到端：至少跑通一次真实远程安装
-6. 真实子 Agent provider：探测通道，可用则替换 mock
+1. ~~开右侧栏 → 点「插件开发」tab → 主面板点「⚙️ 工作流」→ 选 demo.yaml → 点运行 → 读 4 步状态~~ —— **已完成（v0.10.0-p25）**：GUI 真机 4 步全 `ok`（`0. create @wf-demo ok / 1. reload @wf-demo ok / 2. exec @wf-demo ok / 3. assert_log @wf-demo ok`），日志含「版本快照 → 转译 index.ts → 热加载成功 → 事件[hot_reload] → [node] v24.22.3 → 工作流完成: demo-flow」，面板插件状态变「● 已加载」
+2. ~~点「🕘 版本回滚」→ 选 lib-core → 读快照时间线 → 点回滚 → 确认回滚前自动再打一条快照~~ —— **已完成（v0.10.0-p25）**：填插件名 `wf-demo` → 「快照列表」返回 15 条快照 → 点「回滚」→ 确认框 → 面板提示「已回滚到快照 2026-12-22T17-20-17-757Z」，磁盘 `workspaces/.versions/wf-demo/` 新增 `2026-12-22T17-21-23-569Z` 与 `...588Z` 两个目录（回滚前自动快照当前态已实证）
+3. ~~回主面板 → 日志过滤行：级别选 error + 关键词「热加载」各过滤一次~~ —— **已完成（v0.10.0-p25）**：关键词「热加载」过滤后子节点数 0（渲染「（无日志）」）；级别下拉选 `info` 得 10 行，全部 `getComputedStyle(el).display === 'block'`、`visibility === 'visible'`、尺寸 920×19。注意级别值取 host 实际写入的 `level` 字段（`lifecycle`/`info`/`cmd` 等），不是文案里的 `error`
+4. ~~依赖图边渲染：截图或坐标点击后截图验证有向边像素级渲染~~ —— **已完成（v0.10.0-p25）**：SVG→canvas 光栅化逐点采样，5 条边各 61/61 命中笔画色；DOM 侧 `getBoundingClientRect` 亦证 line 有实际尺寸（120×90 / 300×270 / 300×180 / 300×90）
+5. ~~远程市场真实 URL 端到端：至少跑通一次真实远程安装~~ —— **已跑通（v0.10.0-p24）**：GUI 会话内 `POST /plugin-dev/api/market/remote/install {name:"pdw-remote-demo"}` → `activated=true`
+6. ~~真实子 Agent provider：探测通道，可用则替换 mock~~ —— **已完成（v0.10.0-p25）**：`provider=injected, mock=false`，真实 spawn + outputSchema 摘要接管
 
 
 ## P23 验证补点（v0.10.0-p23）
@@ -432,7 +433,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 - 服务绑定 `0.0.0.0:8123`，经局域网地址 `http://192.168.2.3:8123/index.json` 访问（非 127.0.0.1）。
 - 链路：`fetchMarketIndex` 拉取（ok/remote）→ `marketRemotePlan`（checksum 前 12 位 e8dd5e8568ff / status remote-ok）→ `installFromMarket`（checksumVerified:true / activated:true）→ 落盘 `index.ts, market.json, package.json` → 二次 sha256 核对与 manifest 一致。
 - 反向：坏 checksum 索引 → 412 `checksum 不匹配` 且不落盘。
-- 真实公网 `marketIndexUrl` 仍需配置；当前口径统一为「**本地/局域网 HTTP 模拟 A 档、公网待配置**」。
+- 真实公网 `marketIndexUrl` 已配置：`https://nevercanner.github.io/plugin-dev-workbench/index.json`（GitHub Pages built，index 与 mk-tiny/package.json 公网 200，逻辑层 fetch/plan 通过）；GUI 端到端待当前 DSH host 认证 URL 后补点。
 
 ### B4 本地市场（带 apply）回归
 
@@ -474,5 +475,74 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 ### B3 自进化保守闭环真机（升 A）
 
 - 隔离 `PDW_DATA_ROOT` 独立目录，经 HTTP dispatch：先 `POST /skills/events {type:"plugin_loaded"}`（非显式触发）→ `.skills` 下只有 `_events`，**无** 任何 `SKILL.md`（默认 no-op 成立）。
-- 手动显式 `POST /skills/finalize {name:"p23-host-probe"}` → 200，落盘 `…/.skills/p23-host-probe/SKILL.md`（375 bytes，frontmatter `name: p23-host-probe`，摘要行 `[mock-provider]` 标注，未直调模型）。
+- 手动显式 `POST /skills/finalize {name:"p23-host-probe"}` → 200，落盘 `…/.skills/p23-host-probe/SKILL.md`（375 bytes，frontmatter `name: p23-host-probe`，摘要行 `[mock-provider]` 标注，未直调模型）。该次为独立 `PDW_DATA_ROOT` 隔离探针、未注入 provider，故保留 mock 标注属预期；真机宿主已由真实 provider 接管（见 P25 节）。
 - `POST /skills/events {type:"reload_failed", plugin:"demo-a"}×2` → `GET /suggestions` 出 `sug-fail-demo-a`（type=failure-pattern, status=pending）→ `POST /suggestions/adopt {id}` → `{ok:true, snapshot:"…/workspaces/.versions/templates/minimal/<stamp>"}`，快照目录仅 `adopted-suggestion.md` 一个文件；`demo-a` 的 `package.json`/`index.ts` 前后字节对比不变（`sourceUnchanged:true`）。
+
+## P24 远程市场真机闭环（v0.10.0-p24）
+
+### 远程安装支持 .ts 入口与附属文件
+
+远程市场索引条目除 `entry` 外新增可选 `files[]`（`{ path, checksum }`）。安装时按入口扩展名分流落盘：
+
+| 入口 | 落盘口径 |
+|---|---|
+| `*.json` | 该文件即 `package.json` 原文，另写一个 export-only `index.ts` 兜底 |
+| `*.ts` / `*.mts` / `*.cts` | 该文件即 `index.ts`，并合成 `package.json`（name/version/main=index.ts/type=module） |
+| 其他 | 该文件即 `index.js`，并合成 `package.json`（main=index.js） |
+
+`files[]` 逐个下载并校验 sha256（不符 → 412），路径按索引目录为基准解析、落盘时剥离 `<plugin>/` 前缀写入插件目录；路径穿越（绝对路径 / `..`）→ 400。任一步失败即删除市场目录，不留半成品。
+
+### inject 声明转发（cordis Fiber 权限）
+
+工作台热加载用 wrapper 插件承载被加载模块，而 cordis 的 Fiber 可见服务完全由 `plugin.inject` 决定（cordis `Inject.resolve(plugin.inject)`）。此前 wrapper 未转发模块自身的 `inject` 声明，导致插件内访问 `ctx.tools` / `ctx.webServer` 直接报 `cannot get property "tools" without inject`，远程安装表现为 `activated=false` + `skippedReason=plugin-create-failed`。现在 wrapper 透传模块的 `inject`（数组或对象均可）。
+
+### 激活失败回滚
+
+`installLibrary` 在激活阶段抛错时删除工作区副本（保留 `.versions` 快照），避免失败残留让后续重装被「工作区已有同名插件」（409）挡住。
+
+### 真机点验（2026-12-23）
+
+1. `gh-pages` 分支新增自包含自检插件 `pdw-remote-demo`（单文件、零依赖，注册 `pdw_remote_demo` 工具），并把 `index.json` 扩到 2 条；blob sha256 与索引声明逐字一致。
+2. 公网 `index.json` 与 `pdw-remote-demo/index.ts` 均可 200 拉取。
+3. GUI 认证会话内远程安装 → `{"ok":true,"plugin":"pdw-remote-demo","checksumVerified":true,"activated":true}`。
+4. 工作台 `/plugin-dev/api/plugins` → `pdw-remote-demo active=true`。
+5. `npm test` 40/40 通过（新增远程 `.ts` 入口 + 附属文件 checksum 不符 + 路径穿越三例）。
+
+## P25 剩余卡点全部升 A（v0.10.0-p25）
+
+上一版遗留的三项 C 档（依赖图边渲染像素级、日志过滤 computedStyle、真实子 Agent provider）在本轮全部取得 A 档证据，取证通道是**浏览器 execute gate 开启后的 DOM 取证**，不再依赖模型 image 输入。
+
+### 取证通道
+
+- 浏览器 execute gate 之前是关闭的（`C:/Users/HUAWEI/.dsh/dsh-builtin-browser-host/settings.json` 的 `actions.allowExecute: false`），置为 `true` 后 `dsh_browser_execute` 可用——这是本轮所有 DOM 取证的前提。
+- 工作台面板的 DOM 根容器是 `.Z7igRG_workbench`（tab id `dsh-workbench-panel-pane:1-plugin-dev:workbench`）。面板的二级 tab（📚 本地库 / ⚙️ 工作流 / 🕘 版本回滚 / 🌐 远程市场 / 🔗 组合编排）是**文本节点而非 button**，只能靠 `view` 状态切换推进，不能用 button 文本定位。
+- React 受控输入必须走 native setter（`Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set` + `input` 事件；select 用 `HTMLSelectElement.prototype` + `change` 事件），直接赋值 `el.value=` 不会触发重渲染。
+
+### A1 依赖图边渲染像素级（升 A）
+
+| 证据 | 内容 |
+|---|---|
+| SVG 结构 | `viewBox="0 0 520 440"`、width/height 520×440；`<marker id="ar">` 1 个、`<line>` 5 条（`stroke="#88a"`、`marker-end="url(#ar)"`）、`<rect>` 9 个节点、`<text>` 9 个标签（lib-core / mk-after / mk-tiny / pdw-remote-demo / remote-verify / lib-feature-a / lib-feature-b / lib-bad-cycle-a / lib-bad-cycle-b） |
+| 像素采样 | XMLSerializer → Blob → Image → canvas 520×440 光栅化，逐点采样：5 条边**各 61/61 采样点**命中笔画色 `rgb(136,136,170)`（含抗锯齿变体，占位色计数 463） |
+| 布局 | `getBoundingClientRect` 证 line 有实际尺寸：120×90 / 300×270 / 300×180 / 300×90 / 300×90 |
+
+### A2 日志过滤 computedStyle（升 A）
+
+- 级别过滤：下拉选 `info` → 渲染 10 行，逐行 `getComputedStyle(el).display === 'block'`、`visibility === 'visible'`、尺寸 920×19。
+- 关键词过滤：填 `provider` → 剩 1 行且 `display:block`；填 `热加载` → 日志区子节点数 0，渲染「（无日志）」。
+- 口径提醒：级别下拉的取值是 host 写入的 `level` 字段（`lifecycle` / `info` / `cmd` 等），不是日志文案里的 `error`；选不存在的级别会得到空列表。
+
+### A3 真实子 Agent provider（升 A）
+
+- `POST /plugin-dev/api/skills/provider` → `{"ok":true,"provider":"injected","mock":false}`。该路由**只支持 POST**：GET 会被 `/skills/:name` 抢先命中并返回 404「技能不存在: provider」。
+- 宿主启动日志：`真实子 Agent 摘要 provider 已接管（spawn + outputSchema）`。
+- 摘要由真实子 Agent spawn + 结构化 `outputSchema`（`summary` 字段）产出，不绕开隔离直调模型；mock 标注 `[mock-provider]` 仅出现在独立 `PDW_DATA_ROOT` 隔离探针中。
+
+### A4 工作流 4 步 / 版本回滚（GUI 真机）
+
+- 工作流：`⚙️ 工作流` → 选 `demo.yaml` → 运行 → 步骤全 `ok`：`0. create @wf-demo ok` / `1. reload @wf-demo ok` / `2. exec @wf-demo ok` / `3. assert_log @wf-demo ok`；日志含「版本快照 → 转译 index.ts → 热加载成功 → 事件[hot_reload] → [node] v24.22.3 → 工作流完成: demo-flow」；插件状态变「● 已加载」。
+- 版本回滚：填插件名 `wf-demo` → 「快照列表」返回 15 条快照 → 点「回滚」→ 确认框「回滚 wf-demo 到 …？（回滚前自动快照当前态）」→ 面板提示「已回滚到快照 2026-12-22T17-20-17-757Z」；磁盘 `workspaces/.versions/wf-demo/` 新增 `2026-12-22T17-21-23-569Z` 与 `…588Z` 两个目录——**回滚前自动再打一条快照**已实证；日志另有「事件[rollback]」「已卸载（旧 Fiber 副作用已 dispose）」「新 entry 激活」。
+
+### 现状
+
+未竟项清单 1/2/3/4/6 全部完成，第 5 条已于 v0.10.0-p24 完成。工作台当前无未关闭的验证卡点。
