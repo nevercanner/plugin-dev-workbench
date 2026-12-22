@@ -376,7 +376,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 
 | 项 | 单测证据 | 未点/不可见原因 |
 |---|---|---|
-| 市场安装闭环（远程真正安装） | 本地 HTTP 端到端（index → checksum → 落盘 → 激活）+ 412 拒绝（v0.9.2-p18 `npm test`） | 已由本地 HTTP 模拟真实 URL 升级为 A 档（见上表）；真实公网 remote 仍需配置 `marketIndexUrl` 后点「确认安装」 |
+| 市场安装闭环（远程真正安装） | **已升 A（v0.10.0-p24）**：公网索引 → checksum 校验 → 落盘 → 激活全链路真机通过（`pdw-remote-demo` activated=true / active=true），本地 HTTP 端到端与 412 拒绝仍由 `npm test` 覆盖（v0.9.2-p18） | 公网 index 回读 + GUI 会话 install 响应 + `/plugin-dev/api/plugins` | 已解锁；见 P24 节 |
 | compose 编排结果 | 顺序正确 / 环拒绝 / 缺失提示（21 项单测） | 结果文本在虚拟化滚动容器，a11y 短 Text 不可见 |
 | 工作流 demo.yaml | 隔离单测 4 步全 ok，fail-early 失败即停 | 窗口被并行会话占用 |
 | 版本回滚 | 隔离单测：回滚前自动快照 + 覆盖正确 | 同上 |
@@ -412,7 +412,7 @@ npm test   # node --test tests/host.test.mjs → ℹ pass 16 / fail 0
 2. 点「🕘 版本回滚」→ 选 lib-core → 读快照时间线 → 点回滚 → 确认回滚前自动再打一条快照
 3. 回主面板 → 日志过滤行：级别选 error + 关键词「热加载」各过滤一次
 4. 依赖图边渲染：截图或坐标点击后截图验证有向边像素级渲染
-5. 远程市场真实 URL 端到端：至少跑通一次真实远程安装
+5. ~~远程市场真实 URL 端到端：至少跑通一次真实远程安装~~ —— **已跑通（v0.10.0-p24）**：GUI 会话内 `POST /plugin-dev/api/market/remote/install {name:"pdw-remote-demo"}` → `activated=true`
 6. 真实子 Agent provider：探测通道，可用则替换 mock
 
 
