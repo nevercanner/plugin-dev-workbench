@@ -691,34 +691,52 @@ window.__ModuleLoader__.load({
 
     function apply(ctx) {
       ctx.effect(() => {
-        const sidebar = ctx.get('betterSidebar')
-        if (!sidebar) {
-          console.warn('[plugin-dev:workbench] betterSidebar 服务不可用，tab 未注册')
-          return
-        }
-        let off
-        try {
-          off = sidebar.registerTab({
-            id: TAB_ID,
-            title: '插件开发',
-            order: 99,
-            description: '插件模板 / 文件编辑 / 白名单命令 / 热加载 / 调试日志',
-            icon: (size) => h('span', { 'aria-hidden': true, style: { fontSize: size ?? 16 } }, '🧩'),
-            component: (props) => h(WorkbenchPanel, { ctx, ...props }),
-          })
-          console.log('[plugin-dev:workbench] registerTab ok')
-          // better-sidebar：tab「类型」注册是全局的（strip 里始终可见），
-          // 但 tab「实例」由用户点击打开，挂在 per-session state。
-          // p22 修复：此前订阅 store 在会话切换/切模型/新建会话时自动
-          // openTab，导致每个新会话都被强制弹出本工作台——属 BUG，已移除
-          // 自动补开逻辑；会话切换后本 tab 不自动出现，用户点 strip 里的
-          // 「🧩 插件开发」才打开实例。
-          return () => {
-            try { typeof off === 'function' && off() } catch {}
+        let cancelled = false
+        let timer = null
+        // p27 修复：宿主 0.4.0-rc.1 移除 @deepseek-ai/dsh-client-runtime 后，
+        // 本插件 inject 里没有任何能保证 better-sidebar 先到的依赖，
+        // apply 一次性执行时 ctx.get('betterSidebar') 常为空 → tab 永不注册。
+        // 这里改为轮询重试（最多 8 次 × 250ms），兜底任何到达顺序竞态。
+        const tryRegister = (attempt) => {
+          if (cancelled) return
+          const sidebar = ctx.get('betterSidebar')
+          if (!sidebar) {
+            if (attempt < 8) {
+              timer = setTimeout(() => tryRegister(attempt + 1), 250)
+              return
+            }
+            console.warn('[plugin-dev:workbench] betterSidebar 服务不可用，tab 未注册')
+            return
           }
-        } catch (e) {
-          console.warn('[plugin-dev:workbench] registerTab failed', e)
-          return
+          let off
+          try {
+            off = sidebar.registerTab({
+              id: TAB_ID,
+              title: '插件开发',
+              order: 99,
+              description: '插件模板 / 文件编辑 / 白名单命令 / 热加载 / 调试日志',
+              icon: (size) => h('span', { 'aria-hidden': true, style: { fontSize: size ?? 16 } }, '🧩'),
+              component: (props) => h(WorkbenchPanel, { ctx, ...props }),
+            })
+            console.log('[plugin-dev:workbench] registerTab ok')
+            // better-sidebar：tab「类型」注册是全局的（strip 里始终可见），
+            // 但 tab「实例」由用户点击打开，挂在 per-session state。
+            // p22 修复：此前订阅 store 在会话切换/切模型/新建会话时自动
+            // openTab，导致每个新会话都被强制弹出本工作台——属 BUG，已移除
+            // 自动补开逻辑；会话切换后本 tab 不自动出现，用户点 strip 里的
+            // 「🧩 插件开发」才打开实例。
+            return () => {
+              try { typeof off === 'function' && off() } catch {}
+            }
+          } catch (e) {
+            console.warn('[plugin-dev:workbench] registerTab failed', e)
+            return
+          }
+        }
+        tryRegister(0)
+        return () => {
+          cancelled = true
+          if (timer) clearTimeout(timer)
         }
       }, 'plugin-dev-workbench: register tab')
       // 设置页入口（同时满足注入器骨架校验：client 需含一个已知 slot 的 register 调用）
