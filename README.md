@@ -15,6 +15,7 @@
 > **v0.11.1-p30 修复侧栏 tab 注册与不可见（2026-12-31）**：病灶——① better-sidebar `registerTab` 对重复 id 直接抛 `already registered`，HMR 重放 apply 时旧一代注册仍在 registry 里，导致新注册失败、tab 消失；② better-sidebar 的 strip 只渲染「已打开的 tab 实例」，仅注册 tab 类型不会出现在右侧栏。改法——`src/client/index.ts`（构建产物 `lib/client.js`）HMR-safe 注册：window `__pdwTabRegs` 共享各代 disposer，新一代先释放旧一代再重新注册，遇无法回收的陈旧注册用 sessionStorage 限频整页刷新兜底；注册成功后每个页面生命周期各调用一次 `sidebar.openTab({type:id})` 拉起「插件开发」「我的资料库」实例（先查 `hasTab`，最多重试 12×400ms），之后由 better-sidebar 持久化打开状态，不订阅切换会话，保留 p22「不强制弹出」语义。验证——`npm run build` 成功、`node --check lib/client.js` 通过、`npm test` 44/44；桌面端真机 AX 树右侧栏 TabItem 出现「插件开发 关闭」「我的资料库 关闭」，选中资料库后面板渲染提案/年度报告列表；HMR 重新构建后两个 tab 仍在。
 >
 > **v0.12.0 流程工作台（2026-12-31）**：在「我的资料库」之上新增侧栏 tab「🧭 流程工作台」（`plugin-dev:flow`，order 97）。host 数据面：`GET /vault/flow` 读取 `台账/flow.json`（title/updated/mainlines）并附 `pitfalls`（`D:/dsh-plugins/dsh-memory/data/pitfalls.jsonl` 中 `status !== 'resolved'` 的活跃坑，env `PDW_PITFALL_FILE` 可覆盖）与 `ledger`（只读 task-ledger：`dataRoot()/ledger` 的 pool.json、owners.json、owners/*.json、history/*.md 表格合并，返回 active/history/counts，**不提供任何台账写入路由**）；`POST /vault/flow/task` 校验 lineId/taskId 后翻转任务 done 并写回 flow.json（保留 metrics/docs 等全部字段）。client 新增 `FlowPanel`：总览（主线卡片 + 进度条）、四条主线详情（真实指标、数据源与更新时间、可点击任务写回）、⚠ 已知坑搜索（topic/section/rootCause/fix）、📒 任务台账（在办 / 最近结案，只读）；加载失败显示错误与「重试」。数据由资料库侧 `工具/流程工作台/sync-flow.mjs` 从禹图发布稿/判词、量化 reports、变现 ops、插件版本只读同步进 flow.json，保留人工 done。验证——`npm run build` 成功、`node --check lib/client.js lib/index.js` 通过、`npm test` **57/57**（新增 `tests/p31-flow.test.mjs`：ledger 合并、活跃坑过滤、toggle 写回保留指标、404、路由与客户端源码断言；p28 旧注册断言同步更新）、桌面端真机点击任务勾选后 flow.json 回读 updated 变化且刷新后保持，再点一次恢复原状。
+> **v0.13.0 年度回顾自动触发（2027-01-01，审计整改 P1-F1）**：病灶——`refresh.mjs` / `archive.mjs` 此前只能手工 `node` 运行，会话结束或旧上下文压缩后没有任何东西把关键结论追加进资料库，「年度回顾自动化」名不副实。改法——host `src/index.ts` 新增 `export function createArchiveTrigger(deps)`：`apply()` 中经 `ctx.on('session/event', (session, event) => trigger.onEvent(session, event))` 监听宿主事件，仅当 `event.type === 'turn/end'` 或以 `compaction/` 开头时，按 1.5s 防抖合并后 `spawn` 一次 `archive.mjs --quiet`（`detached:true`、`ELECTRON_RUN_AS_NODE=1`、`windowsHide:true`、`unref`，不阻塞宿主回合）；30s 最小间隔节流；宿主启动即 `runNow('host-start')` 补偿一次；距上次刷新满 24h 时在同一窗口顺带启动 `refresh.mjs --quiet`。脚本路径默认 `D:/桌面/我的资料库/工具/年度回顾/archive.mjs` 与 `refresh.mjs`，env `PDW_ARCHIVE_SCRIPT` / `PDW_REFRESH_SCRIPT` / `PDW_NODE_BIN` 可覆盖，`PDW_ARCHIVE_DISABLE=1` 关闭；`ctx.effect` disposer 注销监听、清定时器。不改 task-ledger，不写会话文件（archive 只读会话、只推进自己的游标）。验证——`npm test` **64/64**（新增 `tests/p32-archive-hook.test.mjs` 7 用例：turn/end 防抖合并与 detached 参数、compaction 触发与 24h 刷新节流、30s 节流、dispose 取消、disabled 不起进程、spawn 抛错/异步 error/exit 落盘、源码接线断言）；子进程可观测性：`launch()` 同时监听 `error` 与 `exit`，失败计入 `stats.errors/lastError` 并写 `lifecycle('archive-trigger', …)` 日志，退出码计入 `stats.lastExit`；旁路证据文件 `工具/年度回顾/archive-trigger-status.json`（env `PDW_ARCHIVE_STATUS` 可覆盖）记录每次 launch 的 tag/reason/pid/exitCode/endedAt，写失败不影响归档；`node --check lib/index.js`、`await import('./lib/index.js')` 实测 `createArchiveTrigger`/`vaultFlow`/`readLedger` 均为 function；宿主热重载（fiber 1060 → 1081）后 01:51:09 启动补偿自动归档 5 条事件（4 个会话，写出 `会话归档-2027-01.md`），01:52:34 由其它会话真实 `turn/end` 自动再追加 2 条事件（`archive-index.json` 5→7 条），01:51:50 自动刷新年度报告 JSON/HTML；随后 01:54:47、01:57:35、01:58:39 继续由其它会话真实 `turn/end` 自动追加，`archive-index.json` 到 13 条、`会话归档-2027-01.md` 10,427 bytes、`滚动摘要-2027-01.md` 8,007 bytes，全程未手工运行脚本。退出码证据：带状态落盘的代码于 01:59:45 热重载（fiber 1098 → 1099）后，`archive-trigger-status.json` 记录 `runs[0] tag=archive reason=host-start pid=41652 exitCode=0`、`runs[1] tag=refresh reason=host-start pid=26300 exitCode=0`（endedAt 02:00:34），`stats.errors=0`；spawn 同步抛错、异步 `error`、非零/零退出码三条路径均由 `tests/p32-archive-hook.test.mjs` 覆盖并落盘状态文件。
 >
 > **v0.9.2-p18 验证补点（2026-12-20）**：高级愿景四项与 C 档远程市场补点完成。新增事件总线（声明/投递/环检测/卸载清理）、独立自进化模块（默认 no-op，显式 opt-in 才沉淀）、远程市场索引拉取与端点校验收敛；`adoptSuggestion` 改为只写建议快照，不再改插件源码。远程市场本地 HTTP 端到端测试拿到真凭据：拉取 index.json → sha256 校验 → 下载 entry → 落盘 → 激活 → 二次校验通过，checksum 不匹配 412 拒绝且不落盘；正式 `npm test` 34/34、p7 5/5、p8 9/9 全绿。fork 子会话驱动、依赖图边渲染像素级、日志过滤 computedStyle 三项仍保持 C 档（当前工具面无 prompt/截图/execute 凭据，不伪造新 turn 或 DOM 证据），已在三档表逐项标注。README 三档表、远程市场 A 档证据、fork 隔离语义与本地市场两类结果口径均已更新。
 >
@@ -69,7 +70,7 @@
 | 版本回滚 | 面板选插件 → 快照时间线 → 一键回滚（先快照当前再覆盖） |
 | 日志过滤 | 级别（info/warn/error/…）+ 模板名/失败关键词过滤，导出 JSONL |
 | 我的资料库 | 只读浏览 `D:\\桌面\\我的资料库`（年度报告 / 提案 / 台账）：递归列表 + 单文件预览，扩展名白名单 + 路径穿越防护，HTML 文件可浏览器打开 |
-| 流程工作台 | 四条年度主线真实指标（由资料库 `sync-flow.mjs` 同步进 `台账/flow.json`）+ 任务勾选写回 + 已知坑搜索（只读 pitfalls.jsonl 活跃项）+ task-ledger 只读视图（在办/最近结案） |
+| 流程工作台 | 四条年度主线真实指标（由资料库 `sync-flow.mjs` 同步进 `台账/flow.json`）+ 任务勾选写回 + 已知坑搜索（只读 pitfalls.jsonl 活跃项）+ task-ledger 只读视图（在办/最近结案）+ 年度回顾自动触发（`turn/end` 与压缩事件后防抖运行 `archive.mjs`，24h 节流刷新年度报告；v0.13.0） |
 
 ## 工作台 UI
 
@@ -105,6 +106,8 @@ GET  /plugin-dev/api/vault/file?name=    资料库单文件预览（只读，白
 GET  /plugin-dev/api/vault/flow          流程工作台数据：flow.json + 活跃坑 + 只读 task-ledger
 POST /plugin-dev/api/vault/flow/task     {lineId, taskId, done} 翻转主线任务并写回 flow.json
 ```
+
+宿主事件钩子（非路由，v0.13.0）：`ctx.on('session/event', …)` → `turn/end` 或 `compaction/*` → 1.5s 防抖 → `archive.mjs --quiet`（30s 节流；启动补偿一次；距上次刷新 ≥24h 顺带 `refresh.mjs --quiet`）。
 
 ## 冲突规避要点
 
