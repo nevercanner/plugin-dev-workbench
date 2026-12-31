@@ -14,7 +14,7 @@
 import { appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync, rmSync, copyFileSync, cpSync } from 'node:fs'
 import { join, resolve, sep, relative, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 
 export const name = 'dsh-plugin-dev-workbench'
@@ -655,7 +655,8 @@ function vaultFlow(): any {
   try {
     pitfalls = readFileSync(PITFALL_FILE, 'utf8').split(/\r?\n/).filter(Boolean).map((l) => { try { return JSON.parse(l) } catch (err) { return null } }).filter((p) => p && p.status !== 'resolved')
   } catch (err) {}
-  return { ok: true, title: data.title || '我的流程工作台', updated: data.updated || '', mainlines: Array.isArray(data.mainlines) ? data.mainlines : [], pitfalls, ledger: readLedger() }
+  const alerts = readAlerts()
+  return { ok: true, title: data.title || '我的流程工作台', updated: data.updated || '', mainlines: Array.isArray(data.mainlines) ? data.mainlines : [], pitfalls, ledger: readLedger(), alerts, openAlerts: openAlertCount(alerts) }
 }
 function vaultFlowToggle(body: any): any {
   const data = vaultFlow()
@@ -881,7 +882,7 @@ export function getHealLog(limit) {
 }
 
 
-export { resolveMarketIndexUrl, marketList, installMarket, composePlan, composeOf, mergeSkillDoc, dedupeEvents, finalizeSkillSession, fetchMarketIndex, setSkillSummaryProvider, skillSummaryProviderName, mockSummaryProvider, clearEvents, generateSkillDoc, parseFrontmatter, installFromMarket, composeRuntime, emitEvent, onEvent, mergeSkillDocV2, finalizeSkillSessionV2, unregisterPluginEvents, detectConflicts, vaultList, vaultRead, vaultFlow, vaultFlowToggle, readLedger, }
+export { resolveMarketIndexUrl, marketList, installMarket, composePlan, composeOf, mergeSkillDoc, dedupeEvents, finalizeSkillSession, fetchMarketIndex, setSkillSummaryProvider, skillSummaryProviderName, mockSummaryProvider, clearEvents, generateSkillDoc, parseFrontmatter, installFromMarket, composeRuntime, emitEvent, onEvent, mergeSkillDocV2, finalizeSkillSessionV2, unregisterPluginEvents, detectConflicts, vaultList, vaultRead, vaultFlow, vaultFlowToggle, readLedger, readAlerts, openAlertCount, }
 /* ---------- P32：会话事件 → 年度回顾自动归档 ----------
  * 宿主每次派发 session/event：turn/end（一轮收尾）或 compaction/*（上下文压缩）后，
  * 防抖 debounceMs 起一个 detached 子进程跑 archive.mjs --quiet，把新增字节归档进资料库台账；
@@ -901,40 +902,116 @@ const ARCHIVE_STATUS = (() => {
   const fromEnv = typeof process !== 'undefined' ? String(process.env?.PDW_ARCHIVE_STATUS ?? '').trim() : ''
   return fromEnv || 'D:/桌面/我的资料库/工具/年度回顾/archive-trigger-status.json'
 })()
+const REFRESH_STATUS = (() => {
+  const fromEnv = typeof process !== 'undefined' ? String(process.env?.PDW_REFRESH_STATUS ?? '').trim() : ''
+  return fromEnv || 'D:/桌面/我的资料库/工具/年度回顾/refresh-trigger-status.json'
+})()
+const ALERTS_FILE = (() => {
+  const fromEnv = typeof process !== 'undefined' ? String(process.env?.PDW_ALERTS_FILE ?? '').trim() : ''
+  return fromEnv || 'D:/桌面/我的资料库/台账/告警/alerts.jsonl'
+})()
+const TOAST_SCRIPT = (() => {
+  const fromEnv = typeof process !== 'undefined' ? String(process.env?.PDW_TOAST_SCRIPT ?? '').trim() : ''
+  return fromEnv || 'D:/桌面/我的资料库/工具/年度回顾/toast-alert.ps1'
+})()
+const ALERT_KINDS = ['spawn-failed', 'spawn-error', 'nonzero-exit', 'signal-exit']
+function readAlerts(limit = 40): any[] {
+  try {
+    return readFileSync(ALERTS_FILE, 'utf8').split(/\r?\n/).filter(Boolean).map((l) => { try { return JSON.parse(l) } catch (err) { return null } }).filter(Boolean).slice(-limit)
+  } catch (err) { return [] }
+}
+function openAlertCount(alerts: any[]): number {
+  let open = 0
+  for (const a of alerts || []) {
+    if (a?.kind === 'recovered') open = 0
+    else if (ALERT_KINDS.includes(String(a?.kind ?? ''))) open++
+  }
+  return open
+}
+
+/* ---------- P33：归档触发器（只做归档；可观测按事件类型计数；失败走告警通道） ---------- */
 export function createArchiveTrigger(deps: any = {}): any {
   const spawnFn = deps.spawn ?? spawn
+  const toastFn = deps.toastFn ?? null
   const now = deps.now ?? (() => Date.now())
   const debounceMs = Number(deps.debounceMs ?? 1500)
   const minIntervalMs = Number(deps.minIntervalMs ?? 30000)
-  const refreshEveryMs = Number(deps.refreshEveryMs ?? 24 * 3600 * 1000)
   const archiveScript = String(deps.archiveScript ?? ARCHIVE_SCRIPT)
-  const refreshScript = String(deps.refreshScript ?? REFRESH_SCRIPT)
   const nodeBin = String(deps.nodeBin ?? process.env?.PDW_NODE_BIN ?? process.execPath)
   const statusFile = deps.statusFile === undefined ? '' : String(deps.statusFile)
+  const alertsFile = deps.alertsFile === undefined ? '' : String(deps.alertsFile)
+  const toastScript = String(deps.toastScript ?? TOAST_SCRIPT)
+  const toastTimeoutMs = Number(deps.toastTimeoutMs ?? 15000)
   const disabled = deps.disabled !== undefined ? !!deps.disabled : String(process.env?.PDW_ARCHIVE_DISABLE ?? '') === '1'
-  const stats: any = { events: 0, runs: 0, skipped: 0, refreshes: 0, errors: 0, lastRun: 0, lastRefresh: 0, lastEvent: '', lastExit: null, lastError: null }
+  const stats: any = { events: 0, eventsByType: {}, compactionEvents: 0, lastEvent: '', lastEventAt: 0, lastAnyEvent: '', runs: 0, skipped: 0, errors: 0, recoveries: 0, alerts: 0, lastRun: 0, lastExit: null, lastError: null, lastAlertAt: 0 }
   const runs: any[] = []
+  const alerts: any[] = []
+  try {
+    if (alertsFile && existsSync(alertsFile)) for (const l of readFileSync(alertsFile, 'utf8').split(/\r?\n/)) { if (l.trim()) { try { alerts.push(JSON.parse(l)) } catch (err) {} } }
+  } catch (err) {}
   let timer: any = null
   let pending = ''
+  let alertSeq = 0
+  let lastRunFailed = false
+  function persistAlerts(): void {
+    if (!alertsFile) return
+    try {
+      mkdirSync(dirname(alertsFile), { recursive: true })
+      writeFileSync(alertsFile, alerts.slice(-200).map((a) => JSON.stringify(a)).join('\n') + '\n', 'utf8')
+      const open = openAlertCount(alerts)
+      const md = ['# 年度回顾告警记录', '', '- 最近更新：' + new Date(now()).toISOString(), '- 当前未恢复告警：' + open + ' 条；累计记录：' + alerts.length + ' 条', '- 机器可读：同目录 alerts.jsonl', '', '| 时间 | 类型 | 任务 | 触发源 | 退出码/信号 | 投递结果 | 摘要 |', '| --- | --- | --- | --- | --- | --- | --- |', ...alerts.slice(-40).map((a) => '| ' + [a.at, a.kind, a.tag, a.reason, a.kind === 'recovered' ? '—' : String(a.exitCode ?? a.signal ?? '—'), a.kind === 'recovered' ? '—' : (a.delivered?.toast?.ok ? 'toast 已调用' : 'toast 未送达（文件已落盘）'), String(a.message ?? '').replace(/\|/g, '/').slice(0, 120)].join(' | ') + ' |'), ''].join('\n')
+      writeFileSync(join(dirname(alertsFile), '告警.md'), md, 'utf8')
+    } catch (err) { /* 告警落盘失败不能反过来拖垮归档触发链 */ }
+  }
+  function showToast(title: string, message: string): any {
+    try {
+      if (typeof toastFn === 'function') { const r = toastFn(title, message); return r && typeof r === 'object' ? r : { ok: r !== false } }
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', toastScript, '-Title', title, '-Message', message], { windowsHide: true, timeout: toastTimeoutMs, encoding: 'utf8' })
+      if (r.error) return { ok: false, error: String(r.error.message || r.error) }
+      if (r.status !== 0) return { ok: false, exitCode: r.status, error: String(r.stderr || r.stdout || '').trim().slice(-300) }
+      return { ok: true, exitCode: 0 }
+    } catch (err) { return { ok: false, error: String(err?.message ?? err) } }
+  }
+  function raiseAlert(rec: any, kind: string, message: string): void {
+    if (rec && rec.alerted) return
+    if (rec) rec.alerted = true
+    lastRunFailed = true
+    alertSeq++
+    const a: any = { id: String(now()) + '-' + alertSeq, at: new Date(now()).toISOString(), kind, tag: rec?.tag ?? 'archive', reason: rec?.reason ?? '', message: String(message ?? '').slice(0, 500), pid: rec?.pid ?? null, exitCode: rec?.exitCode ?? null, signal: rec?.signal ?? null, delivered: { file: false, toast: { ok: false, pending: true } } }
+    alerts.push(a)
+    stats.alerts++
+    stats.lastAlertAt = now()
+    persistAlerts()
+    a.delivered.file = true
+    const toast = showToast('DSH 年度回顾告警：' + a.tag + ' 失败', kind + '（' + a.reason + '）' + a.message.slice(0, 160))
+    a.delivered.toast = toast
+    persistAlerts()
+    lifecycle('archive-trigger', 'ALERT ' + kind + ' ' + a.tag + ' (' + a.reason + '): ' + a.message.slice(0, 200) + ' | toast=' + (toast?.ok ? 'ok' : 'failed'))
+  }
   function writeStatus(): void {
     if (!statusFile) return
     try {
       mkdirSync(dirname(statusFile), { recursive: true })
-      writeFileSync(statusFile, JSON.stringify({ updated: new Date(now()).toISOString(), pid: process.pid, disabled, stats, runs: runs.slice(-20) }, null, 2), 'utf8')
+      writeFileSync(statusFile, JSON.stringify({ updated: new Date(now()).toISOString(), pid: process.pid, disabled, stats, runs: runs.slice(-20), alerts: alerts.slice(-20) }, null, 2), 'utf8')
     } catch (err) { /* 状态文件只是旁路证据，写失败不影响归档；下一次生命周期日志仍可见 */ }
   }
   function launch(script: string, tag: string, reason: string): void {
     let child: any
+    const rec: any = { at: now(), tag, reason, pid: null, exitCode: null, signal: null, endedAt: null, error: null, alerted: false }
     try {
       child = spawnFn(nodeBin, [script, '--quiet'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, detached: true, stdio: 'ignore', windowsHide: true })
     } catch (err) {
       stats.errors++
-      stats.lastError = { at: now(), tag, reason, message: String(err?.message ?? err) }
-      lifecycle('archive-trigger', 'spawn failed ' + tag + ' (' + reason + '): ' + String(err?.message ?? err))
+      const msg = String(err?.message ?? err)
+      rec.error = msg
+      rec.exitCode = -1
+      stats.lastError = { at: now(), tag, reason, message: msg }
+      lifecycle('archive-trigger', 'spawn failed ' + tag + ' (' + reason + '): ' + msg)
+      raiseAlert(rec, 'spawn-failed', msg)
       writeStatus()
       return
     }
-    const rec: any = { at: now(), tag, reason, pid: child?.pid ?? null, exitCode: null, signal: null, endedAt: null, error: null }
+    rec.pid = child?.pid ?? null
     runs.push(rec)
     if (runs.length > 50) runs.shift()
     if (child && typeof child.on === 'function') {
@@ -943,6 +1020,7 @@ export function createArchiveTrigger(deps: any = {}): any {
         rec.error = String(err?.message ?? err)
         stats.lastError = { at: now(), tag, reason, message: rec.error }
         lifecycle('archive-trigger', 'spawn error ' + tag + ' (' + reason + '): ' + rec.error)
+        raiseAlert(rec, 'spawn-error', rec.error)
         writeStatus()
       })
       child.on('exit', (code: any, signal: any) => {
@@ -951,6 +1029,25 @@ export function createArchiveTrigger(deps: any = {}): any {
         rec.endedAt = now()
         stats.lastExit = { tag, reason, code, signal: signal ?? null, at: rec.endedAt, pid: rec.pid }
         lifecycle('archive-trigger', tag + ' exit code=' + code + (signal ? ' signal=' + signal : '') + ' (' + reason + ', pid=' + rec.pid + ')')
+        if (signal) {
+          stats.errors++
+          const msg = 'terminated by signal ' + signal + ' (exit code ' + code + ')'
+          stats.lastError = { at: now(), tag, reason, message: msg }
+          raiseAlert(rec, 'signal-exit', msg)
+        } else if (code !== 0) {
+          stats.errors++
+          const msg = 'exit code ' + code
+          stats.lastError = { at: now(), tag, reason, message: msg }
+          raiseAlert(rec, 'nonzero-exit', msg)
+        } else {
+          if (lastRunFailed) {
+            lastRunFailed = false
+            stats.recoveries++
+            alerts.push({ id: String(now()) + '-r' + (++alertSeq), at: new Date(now()).toISOString(), kind: 'recovered', tag, reason, message: '恢复：后续 archive 运行 exit code 0（pid=' + rec.pid + '）', pid: rec.pid, exitCode: 0, delivered: { file: true, toast: { ok: false, skipped: true } } })
+            persistAlerts()
+            lifecycle('archive-trigger', 'RECOVERED ' + tag + ' exit code=0 (pid=' + rec.pid + ')')
+          }
+        }
         writeStatus()
       })
     }
@@ -961,26 +1058,109 @@ export function createArchiveTrigger(deps: any = {}): any {
     if (disabled) { stats.skipped++; return false }
     const t = now()
     if (stats.lastRun && t - stats.lastRun < minIntervalMs) { stats.skipped++; return false }
-    launch(archiveScript, 'archive', reason)
-    stats.runs++
     stats.lastRun = t
-    if (!stats.lastRefresh || t - stats.lastRefresh >= refreshEveryMs) { launch(refreshScript, 'refresh', reason); stats.refreshes++; stats.lastRefresh = t }
+    stats.runs++
+    launch(archiveScript, 'archive', reason)
     lifecycle('archive-trigger', 'archive run (' + reason + ')')
     return true
   }
   function onEvent(_session: any, event: any): void {
     const type = String(event?.type ?? '')
-    if (type !== 'turn/end' && !type.startsWith('compaction/')) return
+    if (!type) return
+    stats.eventsByType[type] = Number(stats.eventsByType[type] ?? 0) + 1
+    stats.lastAnyEvent = type
+    stats.lastEventAt = now()
+    const isCompaction = type.startsWith('compaction/')
+    if (isCompaction) stats.compactionEvents = Number(stats.compactionEvents ?? 0) + 1
+    if (type !== 'turn/end' && !isCompaction) return
     stats.events++
     stats.lastEvent = type
-    if (disabled) { stats.skipped++; return }
+    if (disabled) { stats.skipped++; writeStatus(); return }
     pending = type
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => { timer = null; runNow(pending || type) }, debounceMs)
     if (timer && typeof timer.unref === 'function') timer.unref()
+    writeStatus()
   }
   function dispose(): void { if (timer) { clearTimeout(timer); timer = null } }
-  return { onEvent, runNow, dispose, stats, runs }
+  return { onEvent, runNow, dispose, stats, runs, alerts }
+}
+
+/* ---------- P33：年度刷新独立调度器（自有 setInterval，与 turn/end 无关） ---------- */
+export function createRefreshScheduler(deps: any = {}): any {
+  const spawnFn = deps.spawn ?? spawn
+  const now = deps.now ?? (() => Date.now())
+  const intervalMs = Number(deps.intervalMs ?? (Number(process.env?.PDW_REFRESH_INTERVAL_MS ?? 0) || 24 * 3600 * 1000))
+  const checkMs = Number(deps.checkMs ?? (Number(process.env?.PDW_REFRESH_CHECK_MS ?? 0) || 60000))
+  const refreshScript = String(deps.refreshScript ?? REFRESH_SCRIPT)
+  const nodeBin = String(deps.nodeBin ?? process.env?.PDW_NODE_BIN ?? process.execPath)
+  const statusFile = deps.statusFile === undefined ? '' : String(deps.statusFile)
+  const disabled = deps.disabled !== undefined ? !!deps.disabled : String(process.env?.PDW_REFRESH_DISABLE ?? '') === '1'
+  const stats: any = { checks: 0, runs: 0, errors: 0, skipped: 0, busySkips: 0, lastCheckAt: 0, lastRun: 0, lastExit: null, lastError: null }
+  const runs: any[] = []
+  let timer: any = null
+  let inFlight: any = null
+  function writeStatus(): void {
+    if (!statusFile) return
+    try {
+      mkdirSync(dirname(statusFile), { recursive: true })
+      writeFileSync(statusFile, JSON.stringify({ updated: new Date(now()).toISOString(), pid: process.pid, intervalMs, checkMs, disabled, stats, runs: runs.slice(-20) }, null, 2), 'utf8')
+    } catch (err) {}
+  }
+  function launch(reason: string): void {
+    const rec: any = { at: now(), tag: 'refresh', reason, pid: null, exitCode: null, signal: null, endedAt: null, error: null }
+    let child: any
+    try {
+      child = spawnFn(nodeBin, [refreshScript, '--quiet'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, detached: true, stdio: 'ignore', windowsHide: true })
+    } catch (err) {
+      stats.errors++
+      rec.error = String(err?.message ?? err)
+      stats.lastError = { at: now(), message: rec.error }
+      lifecycle('refresh-scheduler', 'spawn failed (' + reason + '): ' + rec.error)
+      writeStatus()
+      return
+    }
+    rec.pid = child?.pid ?? null
+    inFlight = child ?? null
+    runs.push(rec)
+    if (runs.length > 50) runs.shift()
+    if (child && typeof child.on === 'function') {
+      child.on('error', (err: any) => { if (inFlight === child) inFlight = null; stats.errors++; rec.error = String(err?.message ?? err); stats.lastError = { at: now(), message: rec.error }; lifecycle('refresh-scheduler', 'spawn error: ' + rec.error); writeStatus() })
+      child.on('exit', (code: any, signal: any) => {
+        if (inFlight === child) inFlight = null
+        rec.exitCode = code; rec.signal = signal ?? null; rec.endedAt = now()
+        stats.lastExit = { tag: 'refresh', reason, code, signal: signal ?? null, at: rec.endedAt, pid: rec.pid }
+        if (code !== 0 || signal) { stats.errors++; rec.error = signal ? ('signal ' + signal) : ('exit code ' + code); stats.lastError = { at: now(), message: rec.error } }
+        lifecycle('refresh-scheduler', 'refresh exit code=' + code + ' (' + reason + ', pid=' + rec.pid + ')')
+        writeStatus()
+      })
+    }
+    if (child && typeof child.unref === 'function') child.unref()
+    writeStatus()
+  }
+  function tick(): void {
+    stats.checks++
+    const t = now()
+    stats.lastCheckAt = t
+    if (disabled) { stats.skipped++; writeStatus(); return }
+    if (!stats.lastRun || t - stats.lastRun >= intervalMs) {
+      // 上一轮刷新还没退出就到期：不并发起第二个子进程（实测 45s 间隔下 refresh 需 77–95s，
+      // 不设闸会同时跑 3–4 个 node 抢写同一份 HTML），记为 busySkips，等它退出后的下一次检查再补跑。
+      if (inFlight) { stats.busySkips++; writeStatus(); return }
+      stats.lastRun = t
+      stats.runs++
+      launch(stats.runs === 1 ? 'initial-due' : 'interval-due')
+    }
+    writeStatus()
+  }
+  function start(): void {
+    if (timer) return
+    tick()
+    timer = setInterval(tick, checkMs)
+    if (timer && typeof timer.unref === 'function') timer.unref()
+  }
+  function dispose(): void { if (timer) { clearInterval(timer); timer = null } }
+  return { start, tick, dispose, stats, runs, intervalMs, checkMs }
 }
 
 export function apply(ctx: any, config: Record<string, unknown> = {}): void {
@@ -1148,7 +1328,7 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
     return () => stop()
   }, 'plugin-dev-workbench: event-dispatcher')
   ctx.effect(() => {
-    const trigger = createArchiveTrigger({ statusFile: ARCHIVE_STATUS })
+    const trigger = createArchiveTrigger({ statusFile: ARCHIVE_STATUS, alertsFile: ALERTS_FILE, toastScript: TOAST_SCRIPT })
     let off: any
     try {
       if (typeof ctx.on === 'function') off = ctx.on('session/event', (session: any, event: any) => trigger.onEvent(session, event))
@@ -1156,6 +1336,13 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
     trigger.runNow('host-start')
     return () => { try { if (typeof off === 'function') off() } catch {} ; trigger.dispose() }
   }, 'plugin-dev-workbench: session-archive-trigger')
+  ctx.effect(() => {
+    // P33：年度刷新由独立调度器（自有 setInterval）负责，与 turn/end 归档链解耦
+    const refreshScheduler = createRefreshScheduler({ statusFile: REFRESH_STATUS })
+    refreshScheduler.start()
+    lifecycle('refresh-scheduler', 'started checkMs=' + refreshScheduler.checkMs + ' intervalMs=' + refreshScheduler.intervalMs)
+    return () => { try { refreshScheduler.dispose() } catch {} }
+  }, 'plugin-dev-workbench: annual-refresh-scheduler')
   ctx.effect(() => () => {
     for (const [p, rec] of [...loaded.entries()]) {
       try { rec.consoleOff?.() } catch {}

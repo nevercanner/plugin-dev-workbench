@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-dev-workbench",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "插件开发工作台：better-sidebar 原生 tab —— 模板生成 / 文件读写 / 白名单命令 / 热加载 / 调试日志 / 版本快照",
   "type": "module",
   "main": "lib/index.js",
@@ -48,6 +48,6 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/host.test.mjs tests/selfevolution.test.mjs tests/p26-sidechat.test.mjs tests/p28-vault.test.mjs tests/p31-flow.test.mjs tests/p32-archive-hook.test.mjs"
+    "test": "node --test tests/host.test.mjs tests/selfevolution.test.mjs tests/p26-sidechat.test.mjs tests/p28-vault.test.mjs tests/p31-flow.test.mjs tests/p32-archive-hook.test.mjs tests/p33-refresh-alerts.test.mjs"
   }
 }

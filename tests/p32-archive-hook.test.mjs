@@ -16,7 +16,7 @@ function harness(extra = {}) {
     calls.push({ bin, args, opts })
     return { on() {}, unref() {} }
   }
-  const tr = createArchiveTrigger({ spawn, now: () => clock.t, debounceMs: 5, minIntervalMs: 30000, refreshEveryMs: 86400000, nodeBin: "NODE", archiveScript: "A.mjs", refreshScript: "R.mjs", ...extra })
+  const tr = createArchiveTrigger({ spawn, now: () => clock.t, debounceMs: 5, minIntervalMs: 30000, refreshEveryMs: 86400000, nodeBin: "NODE", archiveScript: "A.mjs", refreshScript: "R.mjs", toastFn: () => ({ ok: false, error: "test-stub" }), alertsFile: "", ...extra })
   return { calls, clock, tr }
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -40,22 +40,23 @@ test("turn/end 防抖后只起一个 archive 子进程（detached + ELECTRON_RUN
   assert.equal(a.bin, "NODE")
 })
 
-test("compaction/* 也触发归档；每日刷新只随首个窗口起一次", async () => {
+test("compaction/* 也触发归档；p33 起 runNow 不再启动 refresh（刷新已解耦到独立调度器）", async () => {
   const { calls, tr, clock } = harness()
   tr.onEvent({}, { type: "compaction/summary" })
   await sleep(40)
   assert.equal(archives(calls).length, 1)
-  assert.equal(refreshes(calls).length, 1, "首次运行顺带刷新年度报告")
+  assert.equal(refreshes(calls).length, 0, "归档触发链不得再顺带启动 refresh")
   clock.t += 31000
   tr.onEvent({}, { type: "turn/end" })
   await sleep(40)
   assert.equal(archives(calls).length, 2, "过节流窗口后再次归档")
-  assert.equal(refreshes(calls).length, 1, "同一天内不重复刷新")
+  assert.equal(refreshes(calls).length, 0)
   clock.t += 86400000
   tr.onEvent({}, { type: "turn/end" })
   await sleep(40)
   assert.equal(archives(calls).length, 3)
-  assert.equal(refreshes(calls).length, 2, "跨过刷新周期后再次刷新")
+  assert.equal(refreshes(calls).length, 0, "跨过 24h 后归档链仍不启动 refresh")
+  assert.equal(tr.stats.refreshes, undefined, "触发器 stats 不再有 refreshes 计数")
 })
 
 test("节流窗口内跳过；窗口过后恢复", async () => {
@@ -107,20 +108,23 @@ test("spawn 失败与子进程 exit/error 都有日志与状态落盘，不静�
   const { tmpdir } = await import("node:os")
   const dir = mkdtempSync(join(tmpdir(), "pdw-p32-status-"))
   const statusFile = join(dir, "status.json")
-  // 1) spawn 同步抛错：计入 errors/lastError 并写状态文件
-  const bad = createArchiveTrigger({ spawn: () => { throw new Error("ENOENT boom") }, now: () => 5000, nodeBin: "NODE", archiveScript: "A.mjs", refreshScript: "R.mjs", statusFile })
+  // 1) spawn 同步抛错：计入 errors/lastError 并写状态文件；只起 archive 一个子进程
+  const bad = createArchiveTrigger({ spawn: () => { throw new Error("ENOENT boom") }, now: () => 5000, nodeBin: "NODE", archiveScript: "A.mjs", statusFile, toastFn: () => ({ ok: false, error: "test-stub" }) })
   assert.equal(bad.runNow("host-start"), true)
-  assert.equal(bad.stats.errors, 2, "archive 与首次 refresh 两次 spawn 抛错都被计入")
+  assert.equal(bad.stats.errors, 1, "archive spawn 抛错计入 errors（不再有顺带 refresh）")
   assert.match(String(bad.stats.lastError?.message), /ENOENT boom/)
   const s1 = JSON.parse(rf(statusFile, "utf8"))
-  assert.match(String(s1.stats.lastError.tag), /^(archive|refresh)$/)
+  assert.equal(s1.stats.lastError.tag, "archive")
   assert.ok(s1.stats.lastError.at === 5000)
+  assert.equal(bad.alerts.length, 1, "spawn 抛错必须产生一条告警记录")
+  assert.equal(bad.alerts[0].kind, "spawn-failed")
+  assert.equal(bad.alerts[0].delivered.toast.ok, false, "toast 失败如实记录且不递归告警")
   // 2) 子进程异步 error + exit：记录退出码并回写
   const kids = []
   const spawn = () => { const e = new EventEmitter(); e.pid = 4242; kids.push(e); return e }
-  const tr = createArchiveTrigger({ spawn, now: () => 9000, nodeBin: "NODE", archiveScript: "A.mjs", refreshScript: "R.mjs", statusFile })
+  const tr = createArchiveTrigger({ spawn, now: () => 9000, nodeBin: "NODE", archiveScript: "A.mjs", statusFile, toastFn: () => ({ ok: false, error: "test-stub" }) })
   tr.runNow("turn/end")
-  assert.equal(kids.length, 2, "archive + refresh 两个子进程")
+  assert.equal(kids.length, 1, "只有 archive 一个子进程")
   kids[0].emit("error", new Error("EACCES spawn"))
   kids[0].emit("exit", 0, null)
   assert.equal(tr.stats.errors, 1)
@@ -131,4 +135,5 @@ test("spawn 失败与子进程 exit/error 都有日志与状态落盘，不静�
   assert.equal(a.exitCode, 0)
   assert.equal(a.pid, 4242)
   assert.ok(existsSync(statusFile))
+  assert.equal(tr.alerts.filter((x) => x.kind === "spawn-error").length, 1, "child error 告警一次")
 })

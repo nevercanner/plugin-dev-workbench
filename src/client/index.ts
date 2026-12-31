@@ -772,6 +772,7 @@ window.__ModuleLoader__.load({
           lines.map((l) => h('button', { key: l.id, className: 'flow-chip' + (view === l.id ? ' on' : ''), onClick: () => setView(l.id) }, (l.icon || '•') + ' ' + l.name)),
           h('button', { className: 'flow-chip' + (view === 'pitfalls' ? ' on' : ''), onClick: () => setView('pitfalls') }, '⚠ 已知坑 ' + (flow.pitfalls || []).length),
           h('button', { className: 'flow-chip' + (view === 'ledger' ? ' on' : ''), onClick: () => setView('ledger') }, '📒 任务台账 ' + Number(flow.ledger?.counts?.active ?? 0)),
+          h('button', { className: 'flow-chip' + (view === 'alerts' ? ' on' : ''), onClick: () => setView('alerts') }, '⚠ 告警 ' + Number(flow.openAlerts ?? 0)),
         ))
       let body
       if (view === 'overview') {
@@ -806,6 +807,13 @@ window.__ModuleLoader__.load({
           (lg.history || []).length ? (lg.history || []).map((t, i) => h('div', { key: i, className: 'flow-task done' },
             h('span', null, t.result === 'done' ? '☑ ' : '⊘ '),
             h('span', null, String(t.finished || '') + ' · ' + t.title + (t.summary ? '　— ' + t.summary : '')))) : h('div', { className: 'vc-meta' }, '暂无结案记录'))
+      } else if (view === 'alerts') {
+        const list = (flow.alerts || []).slice().reverse()
+        body = h('div', null,
+          h('div', { className: 'vc-meta' }, '来源：台账/告警/alerts.jsonl 与 告警.md（只读回读）；当前未恢复告警 ' + Number(flow.openAlerts ?? 0) + ' 条，最近记录 ' + list.length + ' 条。失败由年度回顾触发器写入并尝试 Windows toast；文件是可回读的兜底通道。'),
+          list.length ? list.map((a, i) => h('div', { key: a.id || i, className: 'flow-task' + (a.kind === 'recovered' ? ' done' : '') },
+            h('span', null, (a.kind === 'recovered' ? '☑ ' : '⚠ ') + String(a.at || '').slice(0, 19).replace('T', ' ') + ' · ' + a.kind + ' · ' + (a.tag || 'archive') + ' · 触发源 ' + (a.reason || '—')),
+            h('div', { className: 'vc-meta' }, String(a.message || '') + '　｜ 退出码 ' + String(a.exitCode ?? '—') + ' · 信号 ' + String(a.signal ?? '—') + ' · toast ' + (a.delivered?.toast?.ok ? '已调用' : '未送达') + (a.delivered?.toast?.error ? '（' + a.delivered.toast.error + '）' : '')))) : h('div', { className: 'vc-meta' }, '暂无告警记录'))
       } else {
         const l = lines.find((x) => x.id === view)
         body = l ? h('div', null,
