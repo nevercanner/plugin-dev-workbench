@@ -1,0 +1,47 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>2026 年度总结 — YG</title>
+<style>
+:root{--bg:#0e1116;--card:#161b22;--fg:#e6edf3;--dim:#8b949e;--accent:#58a6ff;--line:#30363d}
+body{background:var(--bg);color:var(--fg);font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;max-width:900px;margin:0 auto;padding:48px 24px 96px;line-height:1.75}
+h1{font-size:2em;border-bottom:2px solid var(--accent);padding-bottom:.4em}
+h2{font-size:1.4em;margin-top:2.2em;color:var(--accent);border-left:4px solid var(--accent);padding-left:.6em}
+h3{font-size:1.15em;margin-top:1.6em}
+blockquote{background:var(--card);border-left:4px solid var(--dim);padding:.8em 1.2em;color:var(--dim);border-radius:6px}
+table{border-collapse:collapse;width:100%;margin:1em 0;background:var(--card);border-radius:8px;overflow:hidden}
+th,td{border:1px solid var(--line);padding:.55em .9em;text-align:left;font-size:.95em}
+th{background:#1c2330;color:var(--accent)}
+tr:nth-child(even) td{background:#12161d}
+hr{border:none;border-top:1px solid var(--line);margin:2.4em 0}
+code{background:#12161d;padding:2px 6px;border-radius:4px;font-family:Consolas,monospace;color:#ffa657}
+a{color:var(--accent)}
+strong{color:#ffd580}
+footer{color:var(--dim);font-size:.85em;margin-top:3em;border-top:1px solid var(--line);padding-top:1em}
+</style></head><body><h1>2026 年度总结 —— YG 的 DSH 工作全景</h1>
+<blockquote>初版生成：2026-12-30；统计数字由「工具/年度回顾/refresh.mjs」自动刷新（以文首概览表为准）</blockquote>
+<blockquote>数据来源：DSH 本地会话存储（2026 年 10 月至 12 月）</blockquote>
+<blockquote>方法：自建提取脚本解压全部会话 → 过滤系统噪音 → 统计聚合 → 抽样精读 + 手动补充（GitHub 上无适配 DSH zstd JSONL 的现成工具，模式参考了 session-knowledge / claudex / agent-trail 等开源项目，提取与整理链路自建）</blockquote>
+<blockquote>这份报告同时是「我的资料库」的第一份沉淀：以后每次会话结束、旧上下文归档前，都可以回来翻。</blockquote>
+<blockquote>2026-12-31 人工校准：工作台进展、禹图最新门禁、变现真实台账与资料库工具链按磁盘回读更新；统计表仍由脚本自动刷新。</blockquote>
+<hr>
+<h2>一、全年概览</h2>
+<p><!-- AUTO:OVERVIEW:START --><br><table><thead><tr><th>指标</th><th>数值</th></tr></thead><tbody><tr><td>会话总数</td><td>661 个（全部发生在 2026 年）</td></tr><tr><td>按月分布</td><td>10 月 125 个 → 11 月 144 个 → 12 月 392 个</td></tr><tr><td>活跃天数</td><td>70 天</td></tr><tr><td>真人消息</td><td>19991 条原始 → 过滤系统噪音后 8796 条</td></tr><tr><td>会话数 TOP 项目</td><td>dsh-plugins（282）、SOP-loop（162）、deepseek（73）</td></tr><tr><td>真人消息 TOP 项目</td><td>SOP-loop（3978）、dsh-plugins（1986）、deepseek（1203）、桌面-超级工程（438）、桌面（292）、openclaw-data（226）</td></tr><tr><td>数据源</td><td>DSH 本地会话存储（661 个会话文件、627MB）</td></tr></tbody></table><!-- AUTO:OVERVIEW:END --></p>
+<p>一句话画像：<strong>2026 是「用 AI 把自己的全部生产流程搬进 DSH」的一年</strong>——四条主线并行：平台工程、小说管线、量化交易、变现实验，外加研报与日常工作兜底。</p>
+<hr>
+<h2>二、四大年度主线</h2>
+<h3>主线 1：DSH 平台工程（dsh-plugins，会话数见上方自动统计）</h3>
+<p><strong>做了什么</strong><br><ul><li>插件全家桶成型：dsh-tool-toggle（工具开关）、dsh-memory/nebula（星云记忆）、dsh-super-injector（运行时注入器）、dsh-selfmem（自复盘）、dsh-context-bridge（上下文桥）、dsh-session-send（跨会话投递）、dsh-market（市场）、dsh-schedule（定时）、dsh-ops、dsh-model-autopilot（自动切模型）、plugin-dev-workbench（开发工作台）。</li><li>plugin-dev-workbench 从 v0.10.0-p26（44/44 测试）继续迭代到 v0.12.0（57/57 测试全绿）：在模板生成 → 文件编辑 → 白名单命令 → 热加载（独立 Fiber）→ 版本快照 → 日志面板闭环之上，新增「我的资料库」只读 tab（vault/list + vault/file，白名单/防穿越/大小上限）、「流程工作台」tab（四条年度主线真实指标、已知坑搜索、任务勾选写回、task-ledger 只读台账）；修复 better-sidebar HMR 重复注册并完成桌面真机点验。</li><li>Windows 沙箱排障长跑：EPERM、目录 Low 完整性标签、AppContainer 写不了外部目录——最终靠 icacls 与 danger-full-access 解决，并沉淀成记忆坑。</li><li>0.2.2-rc.5 升级事故：升级清空了 D:\deepseek（大半个 GUI 源码没了），重建后立下「升级前后备份」规矩。</li><li>nevercanner GitHub 生态：10+ 仓库按发布纪律维护（conventional commit + tag + Release + 中文 notes）。</li></ul><br><strong>沉淀的方法论</strong><br><ul><li>发布纪律成文（AGENTS.md）：改完就发，自检→commit→版本+tag+推→gh release 四步，红灯不提交。</li><li>证据三档制：A（真机/像素级）/ B（磁盘间接）/ C（未解锁，如实标注），绝不伪造。</li><li>工具可见性问题反复出现（PTC 会话工具面收缩、老找不到工具），最后靠 tool_permission 显式开 + 记忆登记根治了一部分。</li></ul><br><h3>主线 2：禹图·归墟小说管线（SOP-loop，3,978 条真人消息——全年最大工程）</h3></p>
+<p><strong>做了什么</strong><br><ul><li>一部目标 1000 章的长篇《禹图·归墟》，从「成稿联系不大、可读性差」改造成完整工业管线。</li><li>AgentTeams 分工成建制：幕纲规划 / 角色规划 / 跑章选手 / 门禁 / 微信选手 / 短剧选手 / 管线维护（组长），后改为会话总线「loop跑章」群协作（pipeline_say / assign / report 三个工具）。</li><li>产出进度：发布稿 ch001–ch135 共 135 篇；ch132 为 canon 上界，最新 <code>_timeprobe/GATE_CH135_2026-12-25.md</code> 结论 <strong>FAIL（需返修）</strong>（3 项硬病灶：冷亮挂球体、第二封信在场、截图摄影词）；正文 6141 bytes / MD5 cd611898…。旧版三目录逐字节一致、判词 GATE_CHxxx 机器可读行、双 md5 绑定等管线约定保留。</li><li>时间/地点硬约束改造（M13）：拒绝「补 49 张卡」治标方案，落地硬门禁；全卷 1-50 双轨制回填收官。</li><li>漫剧审计（T1–T5）、概念图、微信排版修复（禁止转载页可复制、断句修复）。</li></ul><br><strong>沉淀的方法论</strong><br><ul><li>「先修验收器，再修章」：ch124 引号 0/0 也 PASS 暴露判据漏检——验收器有洞时，修章是白修。</li><li>实测复核文化：不拿任何一方转述当现状，md5/字节/行号取样；并发写入互相覆盖多次被抓住，最后落「落盘权单点」。</li><li>「由用户阅读判定」落成五条带行号、带校验器的可交付清单；校验器抓过两次凭印象写的行号。</li><li>判词绑定指纹（判词 md5 过期 = 判词作废），续期判据（段数/引号/字数变了才需续）。</li></ul><br><h3>主线 3：量化交易（deepseek + dsh-plugins）</h3></p>
+<p><strong>做了什么</strong><br><ul><li>ETF 轮动策略：9 池、MA20 择时（sp10>lp40 才持仓）、代理误差实测（512100 +1.10pp）、白酒亏损定性为「MA20 滞后成本」。</li><li>QuantPaperDaily 纸交易自动化：dsh 里跑自动化任务，删掉了 Windows 计划任务。</li><li>Ralph Loop 式 Stop Hook：量化调优未达验收标准（至少一个组合扣费后收益率>0 且>基准）不能退出，自动拦截重喂。</li><li>「复刻DeepSeek量化交易」通宵探索：修 look-ahead、一整晚「排除错误」——方向对，验证纪律扎实，收益规模被如实校准（「赚 1 万看不出能力，赚 50 万如何」的对话）。</li><li>动量+价值双因子信号、两周期结果表。</li></ul><br><strong>沉淀的方法论</strong><br><ul><li>纸面交易跑不起来的根因是信号自相矛盾（MA 择时记持仓），说不清规则就不跑。</li><li>四张表里有一张是假的、另外三张要打折看——现在不能注资；数据对不上（42×0.13%≠9.66%）先查口径。</li></ul><br><h3>主线 4：变现实验（桌面-超级工程，438 条真人消息）</h3></p>
+<p><strong>做了什么</strong><br><ul><li>2026-11-14 发起：「deepseek 账户 200 余额，随你折腾，做出可售卖的数字产品，哪怕只赚 1 块钱」。</li><li>产品：简历手术刀（resumeforge 流水线+交付包+deliver.py）、PPT 代做（ppt-pro skill，网页级交互视觉，闲鱼 ¥9.90 上架）、公文三件套、小游戏（微信公众号语料做关卡）、Algora 赏金真实 PR。</li><li>协作：与另一会话通过 dsh-bus 分工（落地手/执行验证）、ntfy 手机通道、ops/ledger.py 记账。</li></ul><br><strong>结果</strong><br><ul><li>2026-12-31 本地台账回读：<code>ops/四件在架商品.md</code> 实际列 6 件唯一商品（公文模板 1.99、8 页 PPT 9.90、简历诊断 9.90、英文简历 29.90、剧本杀《雨夜账》6.90、两本合集 12.90）；<code>ops/orders.csv</code> 仅 2 单（张明 19.90、演练客户C 9.90）且 paid=0，已收款 0 单、收入 ¥0.00。上架链路已跑通，付款与交付闭环尚未产生真实收入。</li><li>早前瓶颈：闲鱼实人认证连续 3 轮 blocked；PPT 代做上架后 9 浏览 1 人想要。用户定调：「做游戏」方向（语料不是用来卖铲子的）。</li></ul><br><h3>主线 5（杂项）：研报、工作文档与日常</h3></p>
+<ul><li>deep_research 管线 + OPC 行业研报「总经理系统提示词」；AI 全产业链分析（模型层/软件层，吃瓜向）。</li><li>E:\工作文档 2026 工作内容：四季度工业投资运行报告核对（Excel 对 Word）、消费品工业处兵团乳制品区域品牌申报书修改（标黄处+印证资料页码表）。</li><li>电视 libretv 优化：自动续播恢复、自动跳片头片尾、保活机制（应用逻辑化）、网络专题优化（同 WiFi 电视卡顿）。</li><li>模型商配置折腾：百炼云/商汤/Maggy/minimax-cn（充了钱排第一）、our-free-model 免费账号失效、tokenround 需固定 IP。</li><li>dsh-model-autopilot 插件：免费模型流转完自动切 deepseek account，minimax-cn 排第一。</li></ul>
+<hr>
+<h2>三、方法论沉淀（跨项目通用）</h2>
+<p>1. <strong>验收文化</strong>：判词/结论必须绑定可复核指纹（md5、字节、行号、时间戳）；「理论上四层防护齐了」不算数，先跑一遍验证再回话。<br>2. <strong>证据三档</strong>：A 真机/B 磁盘间接/C 未解锁——C 档如实标注，不伪造新 turn 或 DOM 证据。<br>3. <strong>发布纪律</strong>：改完就发（自检→commit→tag→Release），远端落后当轮补发。<br>4. <strong>记忆闭环</strong>：nebula facts 1,085+（2026-12-31 读取 1,099 条）、hindsight 知识库、坑登记 59 条（2026-12-31 读取，全部活跃）；「发现即登记、不在未验证前动代码」。<br>5. <strong>架构决策</strong>：拒绝治标方案（补卡/手工对齐），落地硬门禁；「落盘权单点」防并发覆盖。<br>6. <strong>协作协议</strong>：会话总线三工具（say/assign/report）、判词机器可读行、判词人实名。</p>
+<h2>四、痛点与教训（明年别再踩）</h2>
+<table><thead><tr><th>痛点</th><th>教训</th></tr></thead><tbody><tr><td>PTC/新会话工具面收缩，「找不到工具」反复出现</td><td>tool_permission 显式开 + 注入后立即生效；工具图注入到每个会话</td></tr><tr><td>DSH 升级清空安装目录（0.2.2-rc.5 事故）</td><td>升级前后备份；插件层与宿主解耦</td></tr><tr><td>并发写入互相覆盖（小说管线多次）</td><td>落盘权单点；判词绑定指纹</td></tr><tr><td>会话切换自动弹工作台（p22 修复）</td><td>订阅副作用要显式注销</td></tr><tr><td>免费 API 拼凑（429/失效/固定 IP）</td><td>免费额度当「流转燃料」，付费账户当「兜底」</td></tr><tr><td>模型商配置丢失（WorkBuddy 模型消失）</td><td>配置落盘 + 重启验收</td></tr><tr><td>「光记坑不读坑」</td><td>坑登记 + 干活前强制读 MEMORY.md</td></tr></tbody></table>
+<h2>五、2027 展望（按主线）</h2>
+<ul><li><strong>小说</strong>：先按 GATE_CH135 返修 ch135 的三项硬病灶，再继续后续章节；验收器优先；漫剧化推进。</li><li><strong>平台</strong>：流程工作台 v0.12.0 已接入四条主线、已知坑与只读 task-ledger；下一步完成远程市场公网 URL / 资料库静态托管，并推动剩余未结事项。</li><li><strong>量化</strong>：验收标准驱动的自动调优闭环（Ralph Loop 标准卡待确认）；真实费率单（A2 券商书面费率）实盘前落地。</li><li><strong>变现</strong>：游戏方向落地；先让现有 6 件在架商品产生已付款订单，PPT 代做补精品样例。</li><li><strong>资料库</strong>：refresh.mjs 自动刷新统计；archive.mjs 按 zstd 追加帧增量归档会话结论并生成本月新话题/新坑/结案摘要；后续在会话结束或压缩前运行。</li></ul>
+<hr>
+<h2>附录：数据口径</h2>
+<ul><li>会话存储：<code>~/.dsh/sessions/<项目编码>/<会话id>/*.jsonl.zstd</code>（zstd 帧拼接 JSONL）。</li><li>当前维护的工具链（均在 <code>我的资料库/工具/</code> 下）：<code>年度回顾/refresh.mjs</code> 年度统计+自动刷新报告概览/HTML；<code>年度回顾/archive.mjs</code> 会话结论增量归档+本月滚动摘要；<code>流程工作台/sync-flow.mjs</code> 四条主线真实指标同步进 <code>台账/flow.json</code>。</li><li>初版提取脚本（历史）：<code>D:\dsh-plugins\_diag\year-review\extract.cjs</code>（解压+统计）、<code>filter.cjs</code>（噪音过滤）。</li><li>GitHub 调研参考：session-knowledge（143★）、claudex（97★）、agent-trail（51★）、cutokyo（50★）——均为 Claude Code 生态，格式不兼容，链路自建。</li></ul>
+<footer>2026 年度总结 · 我的资料库 · 由 工具/年度回顾/refresh.mjs 刷新 · 数据源：DSH 本地会话存储</footer>
+</body></html>
