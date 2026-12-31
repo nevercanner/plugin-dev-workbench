@@ -66,10 +66,10 @@ test("host 路由：/vault/list 与 /vault/file 已注册", () => {
 
 test("client：我的资料库 tab 注册 + 只读数据面", () => {
   const src = fs.readFileSync(new URL("../lib/client.js", import.meta.url), "utf8")
-  assert.ok(/id:\s*'plugin-dev:vault'/.test(src), "注册 id='plugin-dev:vault' 的 tab")
+  assert.ok(/const VAULT_ID = 'plugin-dev:vault'/.test(src), "定义 id='plugin-dev:vault' 并用于 register(VAULT_ID, ...)")
   assert.ok(/title:\s*'我的资料库'/.test(src), "tab 标题「我的资料库」")
   assert.ok(/api\('\/vault\/list'\)/.test(src), "VaultPanel 从 /vault/list 取列表")
   assert.ok(/api\('\/vault\/file\?name='/.test(src), "打开文件走 /vault/file?name=")
   assert.ok(!/vaultWrite|vaultSave/.test(src), "客户端只读：不得出现写资料库的调用")
-  assert.ok(/typeof offVault === 'function' && offVault\(\)/.test(src), "disposer 同时注销资料库 tab")
+  assert.ok(/__pdwTabRegs/.test(src) && /for \(const id of \[TAB_ID, VAULT_ID, FLOW_ID\]\)/.test(src) && /ent\.disposer\(\)/.test(src), "p29 HMR-safe 共享 disposer：重放时同时释放旧一代 workbench/vault/flow tab")
 })

@@ -26,6 +26,7 @@ window.__ModuleLoader__.load({
     const TAB_ID = 'plugin-dev:workbench'
     const VAULT_ID = 'plugin-dev:vault'
     const RELOAD_KEY = '__pdw_tab_reload_v1'
+    const FLOW_ID = 'plugin-dev:flow'
 
     const API = '/plugin-dev/api'
     const TEMPLATES = ['minimal', 'sidebar-ui']
@@ -82,6 +83,7 @@ window.__ModuleLoader__.load({
 .pdw .vault-card .vc-name{font-weight:600;font-size:12px;word-break:break-all}
 .pdw .vault-card .vc-meta{color:var(--theme-text-tertiary,#888);font-size:10px;margin-top:3px}
 .pdw .vault-view pre{background:var(--theme-input-bg,#0c0c0c);border:1px solid var(--theme-border,#333);border-radius:8px;padding:10px 12px;white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto;font-size:11px;line-height:1.6}
+.pdw .flow-view{padding:2px 4px}.pdw .flow-cards{display:flex;flex-direction:column;gap:8px;margin:8px 0}.pdw .flow-card{border:1px solid var(--theme-border,#333);border-radius:8px;padding:10px 12px;cursor:pointer;background:var(--theme-input-bg,#111)}.pdw .flow-card:hover{border-color:var(--theme-accent,#4a9eff)}.pdw .flow-progress{height:6px;border-radius:3px;background:var(--theme-border,#333);overflow:hidden;margin-top:6px}.pdw .flow-progress>i{display:block;height:100%;background:#4a9eff}.pdw .flow-task{display:flex;align-items:flex-start;gap:8px;padding:6px 8px;border:1px solid var(--theme-border,#333);border-radius:6px;margin:5px 0;cursor:pointer;background:transparent;color:inherit;text-align:left;width:100%;font-size:12px}.pdw .flow-task.done{opacity:.6;text-decoration:line-through}.pdw .flow-kpi{display:inline-block;margin:4px 10px 4px 0;font-size:11px;color:var(--theme-text-secondary,#bbb)}.pdw .flow-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.pdw .flow-chip{padding:4px 10px;border-radius:14px;border:1px solid var(--theme-border,#333);background:transparent;color:inherit;cursor:pointer;font-size:12px}.pdw .flow-chip.on{border-color:#4a9eff;color:#4a9eff}.pdw .flow-pit{border-left:3px solid #d9822b;margin:6px 0;padding:6px 10px;font-size:11px;line-height:1.6}.pdw .flow-input{width:100%;box-sizing:border-box;margin:6px 0}
 `;
 
     /* ---------- 面板主体 ---------- */
@@ -738,6 +740,90 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /* ---------- 流程工作台（总览 / 四条主线 / 已知坑） ---------- */
+    function FlowPanel(props) {
+      const [flow, setFlow] = useState(null)
+      const [err, setErr] = useState('')
+      const [view, setView] = useState('overview')
+      const [q, setQ] = useState('')
+      const [busy, setBusy] = useState('')
+      const load = () => { setErr(''); api('/vault/flow').then((r) => setFlow(r)).catch((e) => setErr(String(e?.message ?? e))) }
+      useEffect(() => { load() }, [])
+      const toggle = async (lineId, t) => {
+        setBusy(t.id)
+        try { const r = await api('/vault/flow/task', { method: 'POST', body: JSON.stringify({ lineId, taskId: t.id, done: !t.done }) }); setFlow(r.flow) }
+        catch (e) { setErr(String(e?.message ?? e)) }
+        finally { setBusy('') }
+      }
+      if (err) return h('div', { className: 'pdw msg err' }, h('span', null, '流程数据读取失败：' + err + ' '), h('button', { onClick: load }, '重试'))
+      if (!flow) return h('div', { className: 'pdw' }, '加载流程工作台…')
+      const lines = flow.mainlines || []
+      let total = 0, done = 0
+      for (const l of lines) for (const t of (l.tasks || [])) { total++; if (t.done) done++ }
+      const pct = total ? Math.round(done * 100 / total) : 0
+      const bar = (d, t) => h('div', { className: 'flow-progress' }, h('i', { style: { width: (t ? Math.round(d * 100 / t) : 0) + '%' } }))
+      const head = h('div', null,
+        h('div', { className: 'row' }, h('h3', { style: { flex: 1, margin: 0 } }, '🧭 ' + (flow.title || '我的流程工作台')),
+          h('button', { onClick: load }, '刷新')),
+        h('div', { className: 'msg ok' }, '年度主线 · 任务进度 · 已知坑　｜　' + done + '/' + total + ' 完成（' + pct + '%）'),
+        bar(done, total),
+        h('div', { className: 'flow-tabs' },
+          h('button', { className: 'flow-chip' + (view === 'overview' ? ' on' : ''), onClick: () => setView('overview') }, '总览'),
+          lines.map((l) => h('button', { key: l.id, className: 'flow-chip' + (view === l.id ? ' on' : ''), onClick: () => setView(l.id) }, (l.icon || '•') + ' ' + l.name)),
+          h('button', { className: 'flow-chip' + (view === 'pitfalls' ? ' on' : ''), onClick: () => setView('pitfalls') }, '⚠ 已知坑 ' + (flow.pitfalls || []).length),
+          h('button', { className: 'flow-chip' + (view === 'ledger' ? ' on' : ''), onClick: () => setView('ledger') }, '📒 任务台账 ' + Number(flow.ledger?.counts?.active ?? 0)),
+        ))
+      let body
+      if (view === 'overview') {
+        body = h('div', { className: 'flow-cards' }, lines.map((l) => {
+          const ts = l.tasks || []; const d = ts.filter((t) => t.done).length
+          return h('div', { key: l.id, className: 'flow-card', onClick: () => setView(l.id) },
+            h('div', { className: 'vc-name' }, (l.icon || '•') + ' ' + l.name),
+            h('div', { className: 'vc-meta' }, l.summary || ''),
+            h('div', { className: 'vc-meta' }, '任务 ' + d + '/' + ts.length),
+            bar(d, ts.length))
+        }))
+      } else if (view === 'pitfalls') {
+        const kw = q.trim().toLowerCase()
+        const list = (flow.pitfalls || []).filter((p) => !kw || [p.topic, p.section, p.rootCause, p.fix].some((x) => String(x || '').toLowerCase().includes(kw)))
+        body = h('div', null,
+          h('input', { className: 'flow-input', placeholder: '搜索坑：标题 / 分类 / 病灶 / 改法', value: q, onChange: (e) => setQ(e.target.value) }),
+          h('div', { className: 'vc-meta' }, '来源：nebula pitfalls.jsonl（active），命中 ' + list.length + ' 条；干活前先搜这里。'),
+          list.map((p, i) => h('div', { key: i, className: 'flow-pit' },
+            h('div', { className: 'vc-name' }, '⚠ ' + p.topic),
+            h('div', { className: 'vc-meta' }, (p.section || '未分类') + (p.since ? ' · ' + p.since : '')),
+            h('div', null, '病灶：' + (p.rootCause || '—')),
+            h('div', null, '改法：' + (p.fix || '—')))))
+      } else if (view === 'ledger') {
+        const lg = flow.ledger || { active: [], history: [], counts: {} }
+        body = h('div', null,
+          h('div', { className: 'vc-meta' }, '来源：' + (lg.dir || 'ledger') + '（只读，写入请走 task-ledger 命令）；在办 ' + Number(lg.counts?.active ?? 0) + ' 条，已结案 done ' + Number(lg.counts?.done ?? 0) + ' 条。'),
+          h('div', { style: { marginTop: 8, fontWeight: 600, fontSize: 12 } }, '在办'),
+          (lg.active || []).length ? (lg.active || []).map((t) => h('div', { key: t.id, className: 'flow-task' },
+            h('span', null, '● '),
+            h('span', null, t.title + '　— ' + t.status + (t.owner ? ' · @' + t.owner : '') + (t.updated ? ' · ' + t.updated : '')))) : h('div', { className: 'vc-meta' }, '暂无在办任务'),
+          h('div', { style: { marginTop: 10, fontWeight: 600, fontSize: 12 } }, '最近结案'),
+          (lg.history || []).length ? (lg.history || []).map((t, i) => h('div', { key: i, className: 'flow-task done' },
+            h('span', null, t.result === 'done' ? '☑ ' : '⊘ '),
+            h('span', null, String(t.finished || '') + ' · ' + t.title + (t.summary ? '　— ' + t.summary : '')))) : h('div', { className: 'vc-meta' }, '暂无结案记录'))
+      } else {
+        const l = lines.find((x) => x.id === view)
+        body = l ? h('div', null,
+          h('div', { className: 'vc-name', style: { fontSize: 14 } }, (l.icon || '•') + ' ' + l.name),
+          h('div', { className: 'msg' }, l.summary || ''),
+          (l.metrics || []).map((m, i) => h('span', { key: i, className: 'flow-kpi' }, '● ' + m.label + '：' + m.value)),
+          (l.sources || []).length ? h('div', { className: 'vc-meta' }, '数据源：' + l.sources.map((s) => s.label + '（' + s.updated + '）').join('；')) : null,
+          (l.docs || []).length ? h('div', { className: 'vc-meta' }, '📄 关联文档（在「我的资料库」查看）：' + l.docs.join('、')) : null,
+          h('div', { style: { marginTop: 8, fontWeight: 600, fontSize: 12 } }, '任务清单（点击切换完成状态，写回资料库 flow.json）'),
+          (l.tasks || []).map((t) => h('button', { key: t.id, className: 'flow-task' + (t.done ? ' done' : ''), disabled: busy === t.id, onClick: () => toggle(l.id, t) },
+            h('span', null, t.done ? '☑' : '☐'),
+            h('span', null, t.title + (t.note ? '　— ' + t.note : '')))))
+          : h('div', { className: 'msg' }, '未找到该主线')
+      }
+      return h('div', { className: 'pdw flow-view' }, head, body,
+        h('div', { className: 'vc-meta', style: { marginTop: 8 } }, '最近更新：' + String(flow.updated || '—').slice(0, 19).replace('T', ' ')))
+    }
+
     const inject = ['slots']
 
     function apply(ctx) {
@@ -767,7 +853,7 @@ window.__ModuleLoader__.load({
           const regStore = G.__pdwTabRegs || (G.__pdwTabRegs = {})
           const token = {}
           const releaseOthers = () => {
-            for (const id of [TAB_ID, VAULT_ID]) {
+            for (const id of [TAB_ID, VAULT_ID, FLOW_ID]) {
               const ent = regStore[id]
               if (ent && ent.token !== token) {
                 try { typeof ent.disposer === 'function' && ent.disposer() } catch {}
@@ -804,6 +890,14 @@ window.__ModuleLoader__.load({
             icon: (size) => h('span', { 'aria-hidden': true, style: { fontSize: size ?? 16 } }, '🗂'),
             component: (props) => h(VaultPanel, { ctx, ...props }),
           })
+          register(FLOW_ID, {
+            id: FLOW_ID,
+            title: '流程工作台',
+            order: 97,
+            description: '年度主线 / 任务进度 / 已知坑',
+            icon: (size) => h('span', { 'aria-hidden': true, style: { fontSize: size ?? 16 } }, '🧭'),
+            component: (props) => h(FlowPanel, { ctx, ...props }),
+          })
           if (duplicate) {
             // 兜底：registry 里存在本代不持有的陈旧注册（例如升级前旧代码实例
             // 残留）。整页刷新会重建 JS 堆；用 sessionStorage 限频避免刷新环。
@@ -821,7 +915,7 @@ window.__ModuleLoader__.load({
           // p30：better-sidebar 的 strip 只显示“已打开的 tab 实例”。注册成功后在本次页面
           // 生命周期内各拉起一次（先查 hasTab，已开则不动），之后依赖 better-sidebar 持久化。
           G.__pdwOpenTimers = G.__pdwOpenTimers || []
-          const launchIds = [TAB_ID, VAULT_ID]
+          const launchIds = [TAB_ID, VAULT_ID, FLOW_ID]
           for (const lid of launchIds) {
             ;(function launch(id, attempt) {
               try {
@@ -837,20 +931,47 @@ window.__ModuleLoader__.load({
                   if (attempt < 12) { const t = setTimeout(() => launch(id, attempt + 1), 400); G.__pdwOpenTimers.push(t) }
                   return
                 }
-                G.__pdwOpened = G.__pdwOpened || {}
-                if (!G.__pdwOpened[id]) {
-                  G.__pdwOpened[id] = true
-                  sidebar.openTab({ type: id })
-                  console.log('[plugin-dev:workbench] tab opened once: ' + id)
+                // 是否已打开：hasTab 对 native 标签不可靠（sid/ id 口径不一致），
+                // 再查 sidebarRight.openTabs 的 native 行，最后用 DOM 标签文案兜底。
+                const tabTitle = id === TAB_ID ? '插件开发' : id === VAULT_ID ? '我的资料库' : '流程工作台'
+                const isOpen = () => {
+                  try { if (typeof sidebar.hasTab === 'function' && sid && sidebar.hasTab(id, sid)) return true } catch {}
+                  try {
+                    const right = typeof ctx.get === 'function' ? ctx.get('sidebarRight') : undefined
+                    const rows = right?.openTabs?.getSnapshot?.() ?? []
+                    if (rows.some((r: any) => r && r.kind === id && (!sid || r.sessionId === sid))) return true
+                  } catch {}
+                  try {
+                    if (typeof document !== 'undefined') {
+                      const labels = [...document.querySelectorAll('[role="tab"]')].map((el) => el.textContent || '')
+                      if (labels.some((t) => t.includes(tabTitle))) return true
+                    }
+                  } catch {}
+                  return false
                 }
-                if (attempt < 12) { const t = setTimeout(() => launch(id, attempt + 1), 400); G.__pdwOpenTimers.push(t) }
+                G.__pdwOpened = G.__pdwOpened || {}
+                // registerTab 之后 native surface 异步同步 tab 类型；类型未注册前 openTab
+                // 静默失败。所以等 1s 再拉，之后每 2s 复查并重试，最多 30 次。
+                if (!G.__pdwOpened[id] && attempt >= 2 && (attempt - 2) % 4 === 0) {
+                  let enabled: any = 'n/a'
+                  try { enabled = typeof sidebar.isTabEnabled === 'function' ? sidebar.isTabEnabled(id) : 'no-api' } catch (e) { enabled = 'err:' + String((e as any)?.message ?? e) }
+                  let rv: any
+                  try { rv = sidebar.openTab({ type: id, reveal: true }) } catch (e) { rv = 'throw:' + String((e as any)?.message ?? e) }
+                  console.log('[plugin-dev:workbench] openTab attempt: ' + id + ' attempt=' + attempt + ' enabled=' + enabled + ' rv=' + rv)
+                }
+                if (isOpen()) {
+                  G.__pdwOpened[id] = true
+                  console.log('[plugin-dev:workbench] tab open confirmed: ' + id + ' attempt=' + attempt)
+                  return
+                }
+                if (attempt < 30) { const t = setTimeout(() => launch(id, attempt + 1), 500); G.__pdwOpenTimers.push(t) }
               } catch (e) {
-                if (attempt < 12) { const t = setTimeout(() => launch(id, attempt + 1), 400); G.__pdwOpenTimers.push(t) }
+                if (attempt < 30) { const t = setTimeout(() => launch(id, attempt + 1), 500); G.__pdwOpenTimers.push(t) }
               }
             })(lid, 0)
           }
           return () => {
-            for (const id of [TAB_ID, VAULT_ID]) {
+            for (const id of [TAB_ID, VAULT_ID, FLOW_ID]) {
               const ent = regStore[id]
               if (ent && ent.token === token) {
                 try { typeof ent.disposer === 'function' && ent.disposer() } catch {}
