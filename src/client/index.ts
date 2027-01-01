@@ -810,7 +810,7 @@ window.__ModuleLoader__.load({
       } else if (view === 'alerts') {
         const list = (flow.alerts || []).slice().reverse()
         body = h('div', null,
-          h('div', { className: 'vc-meta' }, '来源：台账/告警/alerts.jsonl 与 告警.md（只读回读）；当前未恢复告警 ' + Number(flow.openAlerts ?? 0) + ' 条，最近记录 ' + list.length + ' 条。失败由年度回顾触发器写入并尝试 Windows toast；文件是可回读的兜底通道。'),
+          h('div', { className: 'vc-meta' }, '来源：台账/告警/alerts.jsonl 与 告警.md（只读回读）；当前未恢复告警 ' + Number(flow.openAlerts ?? 0) + ' 条，最近记录 ' + list.length + ' 条。失败由 archive 触发、宿主 refresh 调度、离线计划任务三条路径统一写入并尝试 Windows toast；文件是可回读的兜底通道。'),
           list.length ? list.map((a, i) => h('div', { key: a.id || i, className: 'flow-task' + (a.kind === 'recovered' ? ' done' : '') },
             h('span', null, (a.kind === 'recovered' ? '☑ ' : '⚠ ') + String(a.at || '').slice(0, 19).replace('T', ' ') + ' · ' + a.kind + ' · ' + (a.tag || 'archive') + ' · 触发源 ' + (a.reason || '—')),
             h('div', { className: 'vc-meta' }, String(a.message || '') + '　｜ 退出码 ' + String(a.exitCode ?? '—') + ' · 信号 ' + String(a.signal ?? '—') + ' · toast ' + (a.delivered?.toast?.ok ? '已调用' : '未送达') + (a.delivered?.toast?.error ? '（' + a.delivered.toast.error + '）' : '')))) : h('div', { className: 'vc-meta' }, '暂无告警记录'))

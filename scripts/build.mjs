@@ -22,6 +22,7 @@ const PAIRS = [
   ['src/index.ts', 'lib/index.js'],
   ['src/client/index.ts', 'lib/client.js'],
   ['src/selfevolution.ts', 'lib/selfevolution.js'],
+  ['src/alerts.ts', 'lib/alerts.js'],
 ]
 
 function build() {

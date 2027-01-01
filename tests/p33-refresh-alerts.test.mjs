@@ -68,12 +68,14 @@ test("refresh 调度器：假时钟下按间隔独立运行，与 archive 触发
   const realSpawn = (bin, args) => { const e = new EventEmitter(); e.pid = 900 + calls.length; setTimeout(() => e.emit("exit", 0, null), 2); return e }
   const real = createRefreshScheduler({ spawn: realSpawn, intervalMs: 25, checkMs: 10, nodeBin: "N", refreshScript: "R.mjs", disabled: false })
   real.start()
-  await sleep(90)
+  // P34：不再用固定 90ms 墙钟赌机器速度——轮询等到「至少 3 次 tick 且至少 2 次运行」再 dispose，超时 2s 判失败
+  const deadline = Date.now() + 2000
+  while (Date.now() < deadline && !(real.stats.checks >= 3 && real.stats.runs >= 2)) await sleep(5)
   real.dispose()
   const checksAtDispose = real.stats.checks
-  assert.ok(checksAtDispose >= 3, "setInterval 持续 tick：" + checksAtDispose)
-  assert.ok(real.stats.runs >= 2, "短间隔下真实重复运行：" + real.stats.runs)
-  await sleep(50)
+  assert.ok(checksAtDispose >= 3, "setInterval 持续 tick（2s 内等到 ≥3 次）：" + checksAtDispose)
+  assert.ok(real.stats.runs >= 2, "短间隔下真实重复运行（2s 内等到 ≥2 次）：" + real.stats.runs)
+  await sleep(80)
   assert.equal(real.stats.checks, checksAtDispose, "dispose 后定时器不再 tick")
   // 禁用语义
   const off = createRefreshScheduler({ spawn, intervalMs: 1, checkMs: 10, disabled: true, nodeBin: "N", refreshScript: "R.mjs" })
@@ -152,7 +154,7 @@ test("toast 自身失败（返回失败或抛错）不递归告警、不崩溃�
 
 test("宿主源码接线：独立刷新 effect、告警常量、runNow 不再启动 refresh", () => {
   const src = readFileSync(join(HERE, "..", "src", "index.ts"), "utf8")
-  assert.ok(/annual-refresh-scheduler/.test(src) && /createRefreshScheduler\(\{ statusFile: REFRESH_STATUS \}\)/.test(src), "apply 挂独立刷新调度器")
+  assert.ok(/annual-refresh-scheduler/.test(src) && /createRefreshScheduler\(\{ statusFile: REFRESH_STATUS, alertsFile: ALERTS_FILE, toastScript: TOAST_SCRIPT \}\)/.test(src), "apply 挂独立刷新调度器并接统一告警通道")
   assert.ok(/refreshScheduler\.dispose\(\)/.test(src), "dispose 清理刷新定时器")
   assert.ok(/alertsFile: ALERTS_FILE, toastScript: TOAST_SCRIPT/.test(src), "归档触发器接告警文件与 toast 脚本")
   assert.ok(/PDW_REFRESH_INTERVAL_MS/.test(src) && /PDW_REFRESH_DISABLE/.test(src), "刷新间隔与禁用开关可配置")

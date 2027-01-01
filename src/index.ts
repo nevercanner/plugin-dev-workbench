@@ -16,6 +16,7 @@ import { join, resolve, sep, relative, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { createAlertChannel, openAlertCount, ALERT_KINDS, parseAlerts } from './alerts.js'
 
 export const name = 'dsh-plugin-dev-workbench'
 export const description = '插件开发工作台：模板生成 / 文件读写 / 白名单命令 / 热加载 / 调试日志 / 版本快照（better-sidebar 原生 tab）'
@@ -914,19 +915,10 @@ const TOAST_SCRIPT = (() => {
   const fromEnv = typeof process !== 'undefined' ? String(process.env?.PDW_TOAST_SCRIPT ?? '').trim() : ''
   return fromEnv || 'D:/桌面/我的资料库/工具/年度回顾/toast-alert.ps1'
 })()
-const ALERT_KINDS = ['spawn-failed', 'spawn-error', 'nonzero-exit', 'signal-exit']
 function readAlerts(limit = 40): any[] {
   try {
-    return readFileSync(ALERTS_FILE, 'utf8').split(/\r?\n/).filter(Boolean).map((l) => { try { return JSON.parse(l) } catch (err) { return null } }).filter(Boolean).slice(-limit)
+    return parseAlerts(readFileSync(ALERTS_FILE, 'utf8')).slice(-limit)
   } catch (err) { return [] }
-}
-function openAlertCount(alerts: any[]): number {
-  let open = 0
-  for (const a of alerts || []) {
-    if (a?.kind === 'recovered') open = 0
-    else if (ALERT_KINDS.includes(String(a?.kind ?? ''))) open++
-  }
-  return open
 }
 
 /* ---------- P33：归档触发器（只做归档；可观测按事件类型计数；失败走告警通道） ---------- */
@@ -951,42 +943,16 @@ export function createArchiveTrigger(deps: any = {}): any {
   } catch (err) {}
   let timer: any = null
   let pending = ''
-  let alertSeq = 0
   let lastRunFailed = false
-  function persistAlerts(): void {
-    if (!alertsFile) return
-    try {
-      mkdirSync(dirname(alertsFile), { recursive: true })
-      writeFileSync(alertsFile, alerts.slice(-200).map((a) => JSON.stringify(a)).join('\n') + '\n', 'utf8')
-      const open = openAlertCount(alerts)
-      const md = ['# 年度回顾告警记录', '', '- 最近更新：' + new Date(now()).toISOString(), '- 当前未恢复告警：' + open + ' 条；累计记录：' + alerts.length + ' 条', '- 机器可读：同目录 alerts.jsonl', '', '| 时间 | 类型 | 任务 | 触发源 | 退出码/信号 | 投递结果 | 摘要 |', '| --- | --- | --- | --- | --- | --- | --- |', ...alerts.slice(-40).map((a) => '| ' + [a.at, a.kind, a.tag, a.reason, a.kind === 'recovered' ? '—' : String(a.exitCode ?? a.signal ?? '—'), a.kind === 'recovered' ? '—' : (a.delivered?.toast?.ok ? 'toast 已调用' : 'toast 未送达（文件已落盘）'), String(a.message ?? '').replace(/\|/g, '/').slice(0, 120)].join(' | ') + ' |'), ''].join('\n')
-      writeFileSync(join(dirname(alertsFile), '告警.md'), md, 'utf8')
-    } catch (err) { /* 告警落盘失败不能反过来拖垮归档触发链 */ }
-  }
-  function showToast(title: string, message: string): any {
-    try {
-      if (typeof toastFn === 'function') { const r = toastFn(title, message); return r && typeof r === 'object' ? r : { ok: r !== false } }
-      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', toastScript, '-Title', title, '-Message', message], { windowsHide: true, timeout: toastTimeoutMs, encoding: 'utf8' })
-      if (r.error) return { ok: false, error: String(r.error.message || r.error) }
-      if (r.status !== 0) return { ok: false, exitCode: r.status, error: String(r.stderr || r.stdout || '').trim().slice(-300) }
-      return { ok: true, exitCode: 0 }
-    } catch (err) { return { ok: false, error: String(err?.message ?? err) } }
-  }
+  // P34：告警统一走共享通道（落盘 + toast + recovered），本触发器只保留计数与本地回读数组
+  const channel = createAlertChannel({ alertsFile, toastFn, toastScript, toastTimeoutMs, now, lifecycle })
   function raiseAlert(rec: any, kind: string, message: string): void {
-    if (rec && rec.alerted) return
-    if (rec) rec.alerted = true
+    const a = channel.raise(rec, kind, message)
+    if (!a) return
     lastRunFailed = true
-    alertSeq++
-    const a: any = { id: String(now()) + '-' + alertSeq, at: new Date(now()).toISOString(), kind, tag: rec?.tag ?? 'archive', reason: rec?.reason ?? '', message: String(message ?? '').slice(0, 500), pid: rec?.pid ?? null, exitCode: rec?.exitCode ?? null, signal: rec?.signal ?? null, delivered: { file: false, toast: { ok: false, pending: true } } }
     alerts.push(a)
     stats.alerts++
     stats.lastAlertAt = now()
-    persistAlerts()
-    a.delivered.file = true
-    const toast = showToast('DSH 年度回顾告警：' + a.tag + ' 失败', kind + '（' + a.reason + '）' + a.message.slice(0, 160))
-    a.delivered.toast = toast
-    persistAlerts()
-    lifecycle('archive-trigger', 'ALERT ' + kind + ' ' + a.tag + ' (' + a.reason + '): ' + a.message.slice(0, 200) + ' | toast=' + (toast?.ok ? 'ok' : 'failed'))
   }
   function writeStatus(): void {
     if (!statusFile) return
@@ -1040,11 +1006,10 @@ export function createArchiveTrigger(deps: any = {}): any {
           stats.lastError = { at: now(), tag, reason, message: msg }
           raiseAlert(rec, 'nonzero-exit', msg)
         } else {
-          if (lastRunFailed) {
+          if (lastRunFailed || channel.hasOpen(tag)) {
             lastRunFailed = false
             stats.recoveries++
-            alerts.push({ id: String(now()) + '-r' + (++alertSeq), at: new Date(now()).toISOString(), kind: 'recovered', tag, reason, message: '恢复：后续 archive 运行 exit code 0（pid=' + rec.pid + '）', pid: rec.pid, exitCode: 0, delivered: { file: true, toast: { ok: false, skipped: true } } })
-            persistAlerts()
+            alerts.push(channel.recover({ tag, reason, pid: rec.pid }, '恢复：后续 archive 运行 exit code 0（pid=' + rec.pid + '）'))
             lifecycle('archive-trigger', 'RECOVERED ' + tag + ' exit code=0 (pid=' + rec.pid + ')')
           }
         }
@@ -1096,10 +1061,22 @@ export function createRefreshScheduler(deps: any = {}): any {
   const nodeBin = String(deps.nodeBin ?? process.env?.PDW_NODE_BIN ?? process.execPath)
   const statusFile = deps.statusFile === undefined ? '' : String(deps.statusFile)
   const disabled = deps.disabled !== undefined ? !!deps.disabled : String(process.env?.PDW_REFRESH_DISABLE ?? '') === '1'
-  const stats: any = { checks: 0, runs: 0, errors: 0, skipped: 0, busySkips: 0, lastCheckAt: 0, lastRun: 0, lastExit: null, lastError: null }
+  const alertsFile = deps.alertsFile === undefined ? '' : String(deps.alertsFile)
+  const toastFn = deps.toastFn ?? null
+  const toastScript = String(deps.toastScript ?? TOAST_SCRIPT)
+  const toastTimeoutMs = Number(deps.toastTimeoutMs ?? 15000)
+  const stats: any = { checks: 0, runs: 0, errors: 0, skipped: 0, busySkips: 0, alerts: 0, recoveries: 0, lastCheckAt: 0, lastRun: 0, lastExit: null, lastError: null }
   const runs: any[] = []
   let timer: any = null
   let inFlight: any = null
+  let lastRunFailed = false
+  // P34：宿主刷新调度与 archive 触发共用同一告警通道；tag='refresh'，恢复只清 refresh 自己的未恢复计数
+  const channel = createAlertChannel({ alertsFile, toastFn, toastScript, toastTimeoutMs, now, lifecycle })
+  function raiseAlert(rec: any, kind: string, message: string): void {
+    if (!channel.raise(rec, kind, message)) return
+    lastRunFailed = true
+    stats.alerts++
+  }
   function writeStatus(): void {
     if (!statusFile) return
     try {
@@ -1108,15 +1085,17 @@ export function createRefreshScheduler(deps: any = {}): any {
     } catch (err) {}
   }
   function launch(reason: string): void {
-    const rec: any = { at: now(), tag: 'refresh', reason, pid: null, exitCode: null, signal: null, endedAt: null, error: null }
+    const rec: any = { at: now(), tag: 'refresh', reason, pid: null, exitCode: null, signal: null, endedAt: null, error: null, alerted: false }
     let child: any
     try {
       child = spawnFn(nodeBin, [refreshScript, '--quiet'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, detached: true, stdio: 'ignore', windowsHide: true })
     } catch (err) {
       stats.errors++
       rec.error = String(err?.message ?? err)
+      rec.exitCode = -1
       stats.lastError = { at: now(), message: rec.error }
       lifecycle('refresh-scheduler', 'spawn failed (' + reason + '): ' + rec.error)
+      raiseAlert(rec, 'spawn-failed', rec.error)
       writeStatus()
       return
     }
@@ -1125,13 +1104,28 @@ export function createRefreshScheduler(deps: any = {}): any {
     runs.push(rec)
     if (runs.length > 50) runs.shift()
     if (child && typeof child.on === 'function') {
-      child.on('error', (err: any) => { if (inFlight === child) inFlight = null; stats.errors++; rec.error = String(err?.message ?? err); stats.lastError = { at: now(), message: rec.error }; lifecycle('refresh-scheduler', 'spawn error: ' + rec.error); writeStatus() })
+      child.on('error', (err: any) => { if (inFlight === child) inFlight = null; stats.errors++; rec.error = String(err?.message ?? err); stats.lastError = { at: now(), message: rec.error }; lifecycle('refresh-scheduler', 'spawn error: ' + rec.error); raiseAlert(rec, 'spawn-error', rec.error); writeStatus() })
       child.on('exit', (code: any, signal: any) => {
         if (inFlight === child) inFlight = null
         rec.exitCode = code; rec.signal = signal ?? null; rec.endedAt = now()
         stats.lastExit = { tag: 'refresh', reason, code, signal: signal ?? null, at: rec.endedAt, pid: rec.pid }
-        if (code !== 0 || signal) { stats.errors++; rec.error = signal ? ('signal ' + signal) : ('exit code ' + code); stats.lastError = { at: now(), message: rec.error } }
-        lifecycle('refresh-scheduler', 'refresh exit code=' + code + ' (' + reason + ', pid=' + rec.pid + ')')
+        if (signal) {
+          stats.errors++; rec.error = 'signal ' + signal; stats.lastError = { at: now(), message: rec.error }
+          lifecycle('refresh-scheduler', 'refresh exit code=' + code + ' signal=' + signal + ' (' + reason + ', pid=' + rec.pid + ')')
+          raiseAlert(rec, 'signal-exit', 'terminated by signal ' + signal + ' (exit code ' + code + ')')
+        } else if (code !== 0) {
+          stats.errors++; rec.error = 'exit code ' + code; stats.lastError = { at: now(), message: rec.error }
+          lifecycle('refresh-scheduler', 'refresh exit code=' + code + ' (' + reason + ', pid=' + rec.pid + ')')
+          raiseAlert(rec, 'nonzero-exit', 'exit code ' + code)
+        } else {
+          lifecycle('refresh-scheduler', 'refresh exit code=0 (' + reason + ', pid=' + rec.pid + ')')
+          if (lastRunFailed || channel.hasOpen('refresh')) {
+            lastRunFailed = false
+            stats.recoveries++
+            channel.recover({ tag: 'refresh', reason, pid: rec.pid }, '恢复：后续 refresh 运行 exit code 0（pid=' + rec.pid + '）')
+            lifecycle('refresh-scheduler', 'RECOVERED refresh exit code=0 (pid=' + rec.pid + ')')
+          }
+        }
         writeStatus()
       })
     }
@@ -1338,7 +1332,7 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
   }, 'plugin-dev-workbench: session-archive-trigger')
   ctx.effect(() => {
     // P33：年度刷新由独立调度器（自有 setInterval）负责，与 turn/end 归档链解耦
-    const refreshScheduler = createRefreshScheduler({ statusFile: REFRESH_STATUS })
+    const refreshScheduler = createRefreshScheduler({ statusFile: REFRESH_STATUS, alertsFile: ALERTS_FILE, toastScript: TOAST_SCRIPT })
     refreshScheduler.start()
     lifecycle('refresh-scheduler', 'started checkMs=' + refreshScheduler.checkMs + ' intervalMs=' + refreshScheduler.intervalMs)
     return () => { try { refreshScheduler.dispose() } catch {} }
